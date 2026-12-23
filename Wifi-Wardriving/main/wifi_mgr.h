@@ -39,6 +39,25 @@ void wifi_mgr_pause_connect_for_scan(void);
 /** @brief Reanuda la reconexión si el STA sigue desconectado tras el escaneo. */
 void wifi_mgr_resume_connect_after_scan(void);
 
+/**
+ * @brief Fija la radio en un canal concreto y bloquea la reconexión al hotspot.
+ *
+ * Se usa antes de una ráfaga deauth: el sniffer solo captura el handshake si la
+ * radio PERMANECE en el canal del objetivo mientras el cliente víctima
+ * reasocia. Cambiar de canal (por reconexión o por barrido) aborta la captura.
+ *
+ * @param channel Canal primario (1-14 en 2.4 GHz, 36-177 en 5 GHz).
+ */
+void wifi_mgr_lock_channel(uint8_t channel);
+
+/**
+ * @brief Libera el canal fijado y permite de nuevo la reconexión al hotspot.
+ */
+void wifi_mgr_unlock_channel(void);
+
+/** @brief ¿Hay un canal fijado por una operación de captura en curso? */
+bool wifi_mgr_is_channel_locked(void);
+
 /** @brief Copia la IP del gateway (el móvil) a out. false si no conectado. */
 bool wifi_mgr_get_gateway_ip(esp_ip4_addr_t *out_gateway);
 

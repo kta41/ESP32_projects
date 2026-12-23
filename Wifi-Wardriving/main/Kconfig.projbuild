@@ -222,6 +222,31 @@ menu "Wardrive (sensor sigiloso)"
             Cuota dura por sesión del sensor: al agotarse, rechaza todo hasta
             reiniciar (trazabilidad y contención del impacto).
 
+    config WARDRIVE_DEAUTH_LINGER_MS
+        int "Tiempo de escucha en el canal del objetivo tras la ráfaga (ms)"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 200 5000
+        default 1200
+        help
+            Tras enviar la ráfaga, el sensor PERMANECE en el canal del objetivo
+            este tiempo antes de volver al hotspot. Es imprescindible para
+            capturar el 4-way handshake: el cliente víctima tarda entre 10 y
+            800 ms en reasociarse, y si la radio cambia de canal antes, los
+            mensajes EAPOL M1/M2 se pierden.
+
+            Un valor más alto sube la probabilidad de handshake completo, pero
+            mantiene al sensor fuera del hotspot (sin uplink) más tiempo.
+
+    config WARDRIVE_DEAUTH_BURST_SPACING_MS
+        int "Espaciado entre tramas de la ráfaga (ms)"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 20 500
+        default 100
+        help
+            Intervalo entre deauths consecutivas. Con varias tramas muy
+            seguidas se fuerza al cliente a reintentar mientras seguimos en el
+            canal, aumentando la probabilidad de ver el handshake completo.
+
     config WARDRIVE_WPS_ENROLLEE_ENABLE
         bool "Red Team: enrollee WPS crudo para captura M1→M2 (opt-in, default NO)"
         default n

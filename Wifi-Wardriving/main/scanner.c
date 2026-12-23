@@ -217,6 +217,13 @@ static void tarea_escaneo(void *pv)
     TickType_t proximo_inicio = xTaskGetTickCount();
 
     for (;;) {
+        /* Si deauth está capturando un handshake, la radio NO debe barrer:
+         * un escaneo cambiaría de canal y abortaría la captura del EAPOL. */
+        if (wifi_mgr_is_channel_locked()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
         memset(&s_result, 0, sizeof(s_result));
         if (escanear_pasivo(&s_result)) {
             /* Encolar en el ring buffer crudo (§3.6). */

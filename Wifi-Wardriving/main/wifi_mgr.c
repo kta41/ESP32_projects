@@ -238,6 +238,40 @@ void wifi_mgr_resume_connect_after_scan(void)
     }
 }
 
+/*
+ * Modo "canal fijado": durante una ráfaga deauth + linger necesitamos que la
+ * radio NO se mueva. Dos cosas romperían la captura:
+ *   1. El reintento de wifi_mgr (cambia al canal del hotspot).
+ *   2. Un barrido del scanner (recorre todos los canales).
+ * Por eso se expone este bloqueo explícito en lugar de reutilizar
+ * pause_connect_for_scan(), que sí permite el barrido.
+ */
+static volatile bool s_canal_fijado = false;
+
+void wifi_mgr_lock_channel(uint8_t channel)
+{
+    s_canal_fijado = true;
+    s_escaneando = true;            /* el scanner también respeta este flag */
+    if (s_timer_reintento != NULL) {
+        xTimerStop(s_timer_reintento, 0);
+    }
+    if (channel >= 1 && channel <= 177) {
+        esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+        ESP_LOGI(TAG, "Canal fijado en %u (captura de handshake)", channel);
+    }
+}
+
+void wifi_mgr_unlock_channel(void)
+{
+    s_canal_fijado = false;
+    s_escaneando = false;
+}
+
+bool wifi_mgr_is_channel_locked(void)
+{
+    return s_canal_fijado;
+}
+
 bool wifi_mgr_get_gateway_ip(esp_ip4_addr_t *out_gateway)
 {
     if (!s_conectado || out_gateway == NULL) {
