@@ -26,6 +26,7 @@
 #include "scan_store.h"
 #include "session.h"
 #include "wifi_mgr.h"
+#include "wps_enrollee.h"
 
 static const char *TAG = "SCANNER";
 
@@ -232,6 +233,12 @@ static void tarea_escaneo(void *pv)
             /* Drenar el ring hacia el gateway en lotes de hasta 4 (§3.7). */
             push_report_t rep = pusher_flush_pending();
             pusher_flush_pcap(s_result.scan_id, &rep.pcap_bytes_sent, &rep.pcap_pkts_sent);
+
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+            /* Sesión WPS (opt-in): bloqueante, DESPUÉS del push para no
+             * retrasar la telemetría del escaneo ya completado. */
+            wps_enrollee_service();
+#endif
 
             uint16_t ap5 = 0;
             for (uint16_t i = 0; i < s_result.num_records; i++) {

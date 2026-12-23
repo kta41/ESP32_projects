@@ -19,6 +19,7 @@
 
 #include "deauth_tx.h"
 #include "session.h"
+#include "wps_enrollee.h"
 
 static const char *TAG = "DEAUTH_UDP";
 
@@ -131,6 +132,51 @@ static void udp_task(void *pv)
                 } else {
                     send_json(sock, &src, "{\"type\":\"error\",\"error\":\"rate_limited_or_full\"}");
                 }
+            }
+        } else if (cmd != NULL && strcmp(cmd, "wps") == 0) {
+            /* Enrollee WPS: {cmd:"wps", bssid, ssid, channel}. */
+            wps_capture_req_t req = {0};
+            const char *bssid_s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "bssid"));
+            const char *ssid_s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "ssid"));
+            cJSON *ch_j = cJSON_GetObjectItem(root, "channel");
+
+            bool ok = parse_mac(bssid_s, req.bssid);
+            size_t slen = (ssid_s != NULL) ? strlen(ssid_s) : 0;
+            if (slen > 32) {
+                slen = 32;
+            }
+            if (ok && slen > 0) {
+                memcpy(req.ssid, ssid_s, slen);
+                req.ssid[slen] = '\0';
+                req.ssid_len = (uint8_t)slen;
+            } else {
+                ok = false;
+            }
+            req.channel = (ch_j != NULL && cJSON_IsNumber(ch_j)) ? (uint8_t)ch_j->valueint : 0;
+
+            if (!ok || req.channel < 1 || req.channel > 177) {
+                send_json(sock, &src, "{\"type\":\"error\",\"error\":\"bad_request\"}");
+            } else if (wps_enrollee_request(&req)) {
+                send_json(sock, &src, "{\"type\":\"wps_queued\"}");
+            } else {
+                send_json(sock, &src, "{\"type\":\"error\",\"error\":\"busy_or_full\"}");
+            }
+        } else if (cmd != NULL && strcmp(cmd, "wps_result") == 0) {
+            const wps_capture_res_t *r = wps_enrollee_result();
+            if (r == NULL) {
+                send_json(sock, &src, "{\"type\":\"wps_result\",\"valid\":false}");
+            } else {
+                char bssid[18] = {0};
+                snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
+                         r->bssid[0], r->bssid[1], r->bssid[2],
+                         r->bssid[3], r->bssid[4], r->bssid[5]);
+                char resp[240];
+                snprintf(resp, sizeof(resp),
+                         "{\"type\":\"wps_result\",\"valid\":true,\"ok\":%s,"
+                         "\"status\":\"%s\",\"bssid\":\"%s\",\"session\":\"%s\"}",
+                         r->ok ? "true" : "false", r->status, bssid, session_get_id());
+                send_json(sock, &src, resp);
+                wps_enrollee_result_consume();
             }
         }
         cJSON_Delete(root);

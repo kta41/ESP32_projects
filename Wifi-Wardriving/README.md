@@ -29,11 +29,16 @@ Multi-protocol stealth **802.11 + Bluetooth Low Energy (BLE)** reconnaissance se
    - When explicitly enabled for authorized assessments, exposes a silent UDP control socket on `:47472` gated by a shared secret (`CONFIG_WARDRIVE_DEAUTH_TOKEN` — unauthenticated packets receive zero response).
    - Enforces hard Kconfig guardrails: max frames per burst (`CONFIG_WARDRIVE_DEAUTH_MAX_BURST`, default 16), minimum cooldown between bursts (`CONFIG_WARDRIVE_DEAUTH_MIN_PERIOD_S`, default 10 s), and hard session quota per boot (`CONFIG_WARDRIVE_DEAUTH_MAX_TOTAL`, default 256).
    - Queued bursts execute synchronously between scan cycles and log auditable telemetry (`frames`, `bursts`, `rejected`) in the JSONL `"deauth_tx"` block.
-5. **Compact RAM Ring Buffer & Zero-DOM Streaming Serializer (`main/scan_store.c`, `main/jsonl_writer.c`, `main/pusher.c`)**:
+5. **Opt-In WPS Enrollee (`main/wps_enrollee.c`, default `n`, EXPERIMENTAL)**:
+   - With `CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE=y`, the sensor becomes the WPS **enrollee** for a single target AP: it associates (via the driver, unsupported to inject raw auth/assoc), runs `EAPOL-Start` → EAP-Response/Identity → M1 (`PKE = 2^d mod p`, DH group 5) and parses the AP's **M2** (Registrar Nonce, PKR, E-Hash1/2).
+   - The captured material is the direct input for offline `pixiewps` (no PIN brute force). Ordered over the same authenticated UDP `:47472` socket (`cmd: "wps"`, then `cmd: "wps_result"`).
+   - Guardrails: single session at a time, hard timeout (`CONFIG_WARDRIVE_WPS_ENROLLEE_TIMEOUT_S`, default 15 s), and automatic restore of the hotspot SSID/key/channel afterwards. `n` compiles inert stubs (100 % receive-only).
+   - ⚠️ Not stealth: it transmits auth/assoc/EAPOL, so WIPS can detect it. Only with explicit ROE.
+6. **Compact RAM Ring Buffer & Zero-DOM Streaming Serializer (`main/scan_store.c`, `main/jsonl_writer.c`, `main/pusher.c`)**:
    - Pre-allocates `CONFIG_WARDRIVE_RING_SLOTS` (8 slots × 128 compact `wardrive_ap_record_t` entries in BSS) with zero flash wear, leaving **~73 KB of free internal DRAM heap** alongside Wi-Fi + NimBLE.
    - Two-pass `vsnprintf` streaming serializer (`build_scan_json_v1()`) formats complete JSONL v1 lines in a single contiguous allocation without intermediate `cJSON` DOM trees, preventing heap fragmentation.
    - Pushes NDJSON (`POST /scans`) and PCAP (`POST /pcap`) with `X-Session-Id`, `X-First-Scan-Id`, `X-Last-Scan-Id` headers and stepped retries (`+1 s`, `+4 s`, `+8 s`).
-6. **Companion Repositories (3-Tier Architecture)**:
+7. **Companion Repositories (3-Tier Architecture)**:
    - [**`kta41/SIGINT-Client`**](https://github.com/kta41/SIGINT-Client) *(Private)*: Unified `warwifi` CLI for Android / Termux / Kali NetHunter and PC (live radar, per-scan GPS, PCAP triage, orchestrated offline cracking, session management, tactical dossiers, and delta sync).
    - [**`kta41/SIGINT-Console`**](https://github.com/kta41/SIGINT-Console) *(Private)*: Central Docker intelligence & correlation web console listening on port `47891` (HTTP) / `47892` (HTTPS) with deduplicated JSONL/PCAP storage and session management APIs.
 

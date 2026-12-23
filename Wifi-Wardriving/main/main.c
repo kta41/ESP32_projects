@@ -28,6 +28,7 @@
 #include "scanner.h"
 #include "session.h"
 #include "wifi_mgr.h"
+#include "wps_enrollee.h"
 
 #if CONFIG_WARDRIVE_DEBUG_LEGACY_SCAN
 #include <stdlib.h>
@@ -207,6 +208,12 @@ void app_main(void)
     if (deauth_udp_start() != ESP_OK) {
         ESP_LOGW(TAG, "Canal de control deauth no iniciado (revisa WARDRIVE_DEAUTH_TOKEN)");
     }
+#endif
+
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+    /* Enrollee WPS crudo (opt-in Red Team, EXPERIMENTAL). No fatal: se ordena
+     * por el mismo canal UDP que el deauth (cmd "wps"). */
+    wps_enrollee_init();
 #endif
 
     /* Identidad de sesión (§3.4): session_id aleatorio por arranque. */

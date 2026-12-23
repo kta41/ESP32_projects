@@ -16,6 +16,7 @@
 
 #include "pcap_store.h"
 #include "wifi_mgr.h"
+#include "wps_enrollee.h"
 
 static const char *TAG = "PROMISC";
 
@@ -159,6 +160,14 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     const uint8_t *addr2 = hdr + 10;
     const uint8_t *addr3 = hdr + 16;
 
+    /* Longitud sin FCS (el C5 ya la trae limpia en dump_len). */
+    const uint16_t frame_len = (len_incluye_fcs && len > 28) ? (uint16_t)(len - 4) : (uint16_t)len;
+
+    /* Tap del enrollee WPS: debe ver las tramas del AP objetivo ANTES de los
+     * filtros de identidad propia (durante la sesión el BSSID es el objetivo,
+     * no el hotspot). */
+    wps_enrollee_rx_tap(hdr, frame_len, ch);
+
     /* Excluir tramas donde intervenga nuestra propia MAC STA aleatoria. */
     if (memcmp(addr1, s_own_mac, 6) == 0 ||
         memcmp(addr2, s_own_mac, 6) == 0 ||
@@ -176,9 +185,6 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         }
     }
 
-    /* El driver WiFi del ESP32-S3 incluye 4 bytes de FCS al final de sig_len;
-     * en el C5 (Wi-Fi 6) dump_len ya excluye el FCS. */
-    uint16_t payload_no_fcs = (len_incluye_fcs && len > 28) ? (uint16_t)(len - 4) : (uint16_t)len;
     bool skip_pcap = false;
     const uint8_t *frame_bssid = NULL;
     const uint8_t *frame_sta = NULL;
@@ -200,9 +206,9 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
                     frame_sta = addr1;
                 }
             }
-            if (payload_no_fcs > ie_offset) {
+            if (frame_len > ie_offset) {
                 const uint8_t *ies = hdr + ie_offset;
-                unsigned ies_len = payload_no_fcs - ie_offset;
+                unsigned ies_len = frame_len - ie_offset;
                 const uint8_t *ssid_ptr = (const uint8_t *)"";
                 uint8_t ssid_len = 0;
                 unsigned pos = 0;
@@ -290,7 +296,7 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
     if (!skip_pcap) {
         uint16_t trace_flag = 0;
-        if (pcap_store_record_frame(hdr, payload_no_fcs, rssi, ch, &trace_flag) && trace_flag != 0) {
+        if (pcap_store_record_frame(hdr, frame_len, rssi, ch, &trace_flag) && trace_flag != 0) {
             portENTER_CRITICAL(&s_lock);
             if (frame_bssid != NULL) {
                 record_ap_pcap_locked(frame_bssid, trace_flag);

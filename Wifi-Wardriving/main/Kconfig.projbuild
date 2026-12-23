@@ -222,6 +222,36 @@ menu "Wardrive (sensor sigiloso)"
             Cuota dura por sesión del sensor: al agotarse, rechaza todo hasta
             reiniciar (trazabilidad y contención del impacto).
 
+    config WARDRIVE_WPS_ENROLLEE_ENABLE
+        bool "Red Team: enrollee WPS crudo para captura M1→M2 (opt-in, default NO)"
+        default n
+        help
+            ⚠️ EXPERIMENTAL y SOLO para evaluaciones autorizadas (ROE firmadas).
+
+            Convierte al sensor en el ENROLLEE de un intercambio WPS contra un
+            AP objetivo: envía Auth/Assoc crudas + EAPOL-Start → EAP-Response/
+            Identity → EAP-Response/Expanded(M1) y captura el M2 del AP
+            (Registrar Nonce, PKR y E-Hash1/2). El material exportado sirve
+            para pixiewps offline (--pke/--pkr/--e-hash1/--e-hash2/--authkey).
+
+            Salvaguardas: cola de 2 peticiones, sesión única (rechaza si ya
+            hay una en curso), timeouts duros y restauración del canal/estado
+            del hotspot al terminar. Con esta opción en 'n' no se compila nada
+            del módulo (stub inerte) y el sensor sigue 100 % receive-only.
+
+            NOTA: el ESP32 no inyecta Auth/Assoc con `esp_wifi_80211_tx` en
+            todos los targets/drivers; si el módulo no arranca la sesión revisa
+            el log (TAG WPS_ENR) — es la limitación conocida de esta técnica.
+
+    config WARDRIVE_WPS_ENROLLEE_TIMEOUT_S
+        int "Timeout por sesión WPS enrollee (s)"
+        depends on WARDRIVE_WPS_ENROLLEE_ENABLE
+        range 3 60
+        default 15
+        help
+            Tiempo máximo de una sesión completa (assoc + M2). Al agotarse, el
+            sensor deautentica, restaura el canal y marca time_out.
+
     config WARDRIVE_DEBUG_LEGACY_SCAN
         bool "DEBUG: conservar el bucle de escaneo ACTIVO del baseline"
         default n
