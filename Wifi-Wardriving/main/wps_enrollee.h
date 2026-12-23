@@ -41,11 +41,26 @@ typedef struct {
     uint8_t channel; /**< Canal del AP objetivo (2.4 GHz 1-14 o 5 GHz 36-177). */
 } wps_capture_req_t;
 
+/**
+ * @brief Credenciales WPS obtenidas de un AP (registrar).
+ *
+ * Con el PIN (offline, pixiewps) se puede completar M3→M8 y extraer la PSK.
+ * `valid` indica que el contenido procede de un M8 completo y verificado.
+ */
+typedef struct {
+    uint8_t ssid[WPS_SSID_MAX + 1];
+    uint8_t ssid_len;
+    char psk[64];            /**< Contraseña de red (PSK) en claro. */
+    char pin[9];             /**< PIN WPS usado (informativo). */
+    uint16_t auth_type;
+    uint16_t encr_type;
+} wps_creds_t;
+
 /** Resultado de la última sesión (leído por el canal UDP). */
 typedef struct {
     volatile bool valid;      /**< Hay resultado no consumido. */
     volatile bool ok;         /**< M2 capturado. */
-    char status[24];          /**< "m2_ok" | "timeout_assoc" | ... */
+    char status[24];          /**< "m2_ok" | "m3_ok" | "timeout_assoc" | ... */
     uint8_t bssid[6];
     uint8_t sta_mac[6];       /**< MAC del enrollee (necesaria para la AuthKey). */
     uint8_t ssid[WPS_SSID_MAX + 1];
@@ -57,6 +72,7 @@ typedef struct {
     uint8_t ehash1[WPS_HASH_LEN];
     uint8_t ehash2[WPS_HASH_LEN];
     uint8_t uuid_e[WPS_UUID_LEN];
+    wps_creds_t creds;       /**< PSK/SSID si se completó el intercambio. */
 } wps_capture_res_t;
 
 /** @brief Inicializa colas/estado (llamar una vez desde app_main si activo). */
@@ -85,3 +101,15 @@ void wps_enrollee_result_consume(void);
  * @param channel  Canal donde se recibió.
  */
 void wps_enrollee_rx_tap(const uint8_t *frame, uint16_t len, uint8_t channel);
+
+/**
+ * @brief Continúa el intercambio WPS con un PIN ya conocido (M3→M8).
+ *
+ * Requiere que la última sesión haya capturado el M2 (pkr, nonces, e-hash).
+ * Tras completarlo, `wps_enrollee_result()->creds` contiene SSID y PSK.
+ * Se ejecuta desde el task de escaneo (bloqueante, ~5-15 s).
+ *
+ * @param pin PIN WPS de 8 dígitos (el que haya recuperado pixiewps).
+ * @return true si la petición se encoló (el resultado llega por wps_enrollee_result).
+ */
+bool wps_enrollee_finish(const char *pin);

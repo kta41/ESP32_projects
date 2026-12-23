@@ -162,6 +162,17 @@ static void udp_task(void *pv)
             } else {
                 send_json(sock, &src, "{\"type\":\"error\",\"error\":\"busy_or_full\"}");
             }
+        } else if (cmd != NULL && strcmp(cmd, "wps_finish") == 0) {
+            /* {"cmd":"wps_finish","pin":"12345670"} — completa M3..M8 y saca la PSK. */
+            const char *pin = cJSON_GetStringValue(cJSON_GetObjectItem(root, "pin"));
+            if (pin == NULL || strlen(pin) != 8) {
+                send_json(sock, &src, "{\"type\":\"error\",\"error\":\"bad_pin\"}");
+            } else if (wps_enrollee_finish(pin)) {
+                send_json(sock, &src, "{\"type\":\"wps_finish_queued\"}");
+            } else {
+                send_json(sock, &src, "{\"type\":\"error\","
+                                      "\"error\":\"busy_or_no_material\"}");
+            }
         } else if (cmd != NULL && strcmp(cmd, "wps_result") == 0) {
             const wps_capture_res_t *r = wps_enrollee_result();
             if (r == NULL) {
@@ -213,8 +224,10 @@ static void udp_task(void *pv)
                 char head[256];
                 snprintf(head, sizeof(head),
                          "{\"type\":\"wps_material\",\"ok\":%s,\"status\":\"%s\","
-                         "\"bssid\":\"%s\",\"ssid\":\"%s\",",
-                         r->ok ? "true" : "false", r->status, bssid, ssid_esc);
+                         "\"bssid\":\"%s\",\"ssid\":\"%s\","
+                         "\"psk\":\"%s\",\"pin\":\"%s\",",
+                         r->ok ? "true" : "false", r->status, bssid, ssid_esc,
+                         r->creds.psk, r->creds.pin);
 
                 /* Trozos de hex que caben en un datagrama sin fragmentación IP. */
                 const size_t per = 1200;
