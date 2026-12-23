@@ -47,6 +47,7 @@ typedef struct {
     volatile bool ok;         /**< M2 capturado. */
     char status[24];          /**< "m2_ok" | "timeout_assoc" | ... */
     uint8_t bssid[6];
+    uint8_t sta_mac[6];       /**< MAC del enrollee (necesaria para la AuthKey). */
     uint8_t ssid[WPS_SSID_MAX + 1];
     uint8_t pke[WPS_PKEY_LEN];       /**< Nuestra clave pública DH. */
     uint8_t pk_priv[WPS_PKEY_LEN];   /**< Nuestra clave PRIVADA d (para pixiewps -s). */

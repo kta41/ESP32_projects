@@ -390,6 +390,8 @@ static void ejecutar_sesion(const wps_capture_req_t *req)
     esp_fill_random(s_result.uuid_e, WPS_UUID_LEN);
     esp_fill_random(s_result.nonce_e, WPS_NONCE_LEN);
     strlcpy(s_result.status, "running", sizeof(s_result.status));
+    esp_wifi_get_mac(WIFI_IF_STA, s_our_mac);
+    memcpy(s_result.sta_mac, s_our_mac, 6);
 
     uint8_t pke[WPS_PKEY_LEN];
     uint8_t priv[WPS_PKEY_LEN];

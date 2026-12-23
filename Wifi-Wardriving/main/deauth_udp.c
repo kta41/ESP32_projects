@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -166,16 +167,76 @@ static void udp_task(void *pv)
             if (r == NULL) {
                 send_json(sock, &src, "{\"type\":\"wps_result\",\"valid\":false}");
             } else {
+                /* Hex del material necesario para derivar la AuthKey offline.
+                 * Orden fijo (el cliente corta por longitudes conocidas):
+                 *   sta_mac(6) nonce_e(16) nonce_r(16) pke(192) pkr(192)
+                 *   dh_priv(192) ehash1(32) ehash2(32) = 678 B en total. */
+                enum { HEX_BYTES = 6 + 16 + 16 + 192 + 192 + 192 + 32 + 32 };
+                char hex[HEX_BYTES * 2 + 1];
+                static const char khex[] = "0123456789abcdef";
+                size_t h = 0;
+
+                #define HEXB(buf, n) do {                                    \
+                    for (size_t _i = 0; _i < (size_t)(n); _i++) {            \
+                        hex[h++] = khex[((buf)[_i] >> 4) & 0x0F];            \
+                        hex[h++] = khex[(buf)[_i] & 0x0F];                   \
+                    }                                                        \
+                } while (0)
+
+                HEXB(r->sta_mac, 6);
+                HEXB(r->nonce_e, WPS_NONCE_LEN);
+                HEXB(r->nonce_r, WPS_NONCE_LEN);
+                HEXB(r->pke, WPS_PKEY_LEN);
+                HEXB(r->pkr, WPS_PKEY_LEN);
+                HEXB(r->pk_priv, WPS_PKEY_LEN);
+                HEXB(r->ehash1, WPS_HASH_LEN);
+                HEXB(r->ehash2, WPS_HASH_LEN);
+                #undef HEXB
+                hex[h] = '\0';
+
                 char bssid[18] = {0};
                 snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
                          r->bssid[0], r->bssid[1], r->bssid[2],
                          r->bssid[3], r->bssid[4], r->bssid[5]);
-                char resp[240];
-                snprintf(resp, sizeof(resp),
-                         "{\"type\":\"wps_result\",\"valid\":true,\"ok\":%s,"
-                         "\"status\":\"%s\",\"bssid\":\"%s\",\"session\":\"%s\"}",
-                         r->ok ? "true" : "false", r->status, bssid, session_get_id());
-                send_json(sock, &src, resp);
+
+                /* SSID escapado de forma mínima (sin comillas ni control). */
+                char ssid_esc[WPS_SSID_MAX + 1];
+                size_t si = 0;
+                for (; si < sizeof(r->ssid) && r->ssid[si] != '\0' &&
+                       si < sizeof(ssid_esc) - 1; si++) {
+                    unsigned char c = r->ssid[si];
+                    ssid_esc[si] = (c >= 0x20 && c != '"' && c != '\\') ? (char)c : '?';
+                }
+                ssid_esc[si] = '\0';
+
+                /* Cabecera repetida en cada fragmento (corta: ~140 B). */
+                char head[256];
+                snprintf(head, sizeof(head),
+                         "{\"type\":\"wps_material\",\"ok\":%s,\"status\":\"%s\","
+                         "\"bssid\":\"%s\",\"ssid\":\"%s\",",
+                         r->ok ? "true" : "false", r->status, bssid, ssid_esc);
+
+                /* Trozos de hex que caben en un datagrama sin fragmentación IP. */
+                const size_t per = 1200;
+                size_t hexlen = h;
+                size_t nfrag = (hexlen + per - 1) / per;
+                char frame[1600];
+
+                for (size_t f = 0; f < nfrag; f++) {
+                    size_t off = f * per;
+                    size_t take = (hexlen - off > per) ? per : (hexlen - off);
+                    int n = snprintf(frame, sizeof(frame),
+                                     "%s\"frag\":%u,\"of\":%u,\"hex\":\"%.*s\"}",
+                                     head, (unsigned)f + 1, (unsigned)nfrag,
+                                     (int)take, hex + off);
+                    if (n <= 0 || (size_t)n >= sizeof(frame) ||
+                        sendto(sock, frame, (size_t)n, 0,
+                               (const struct sockaddr *)&src, sizeof(src)) < 0) {
+                        ESP_LOGW(TAG, "Fragmento WPS %u/%u no enviado",
+                                 (unsigned)f + 1, (unsigned)nfrag);
+                        break;
+                    }
+                }
                 wps_enrollee_result_consume();
             }
         }
