@@ -8,6 +8,8 @@ wardrive_data/
 
 # Artefactos de compilación ESP-IDF
 build/
+build_c5/
+build_s3/
 managed_components/
 dependencies.lock
 .continue/*

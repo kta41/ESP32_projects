@@ -1,0 +1,18 @@
+# Defaults ESPECÍFICOS del ESP32-S3 (Waveshare S3-PICO, 2 MB de flash).
+#
+# Selecciona el target con `idf.py set-target esp32s3`; ESP-IDF aplicará
+# automáticamente este fichero (sdkconfig.defaults.<target>) en la generación
+# de sdkconfig. Este fichero NO elige el target por sí solo.
+#
+# Se conserva el comportamiento histórico del sensor S3 para no romper los
+# despliegues existentes: 2 MB, tabla de particiones partitions.csv sin OTA y
+# barrido solo 2.4 GHz.
+
+# Sin 5 GHz: el S3 es solo 2.4 GHz (SOC_WIFI_SUPPORT_5G no existe en el SoC).
+CONFIG_WARDRIVE_5GHZ=n
+
+# Flash y tabla de particiones (factory ampliado: NimBLE + ~34 KB)
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="2MB"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"

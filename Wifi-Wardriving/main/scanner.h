@@ -91,7 +91,12 @@ typedef struct {
     uint8_t phy_11g : 1;
     uint8_t phy_11n : 1;
     uint8_t phy_lr  : 1;
+    uint8_t phy_11a : 1;  /**< 5 GHz: OFDM (802.11a/an/ac/ax comparten flag 11a). */
+    uint8_t phy_11ac: 1;
+    uint8_t phy_11ax: 1;
     uint8_t wps     : 1;
+    uint8_t band5g  : 1;  /**< Canal > 14 -> banda de 5 GHz (derivado, no en wifi_ap_record_t). */
+    uint8_t bw;           /**< Ancho de canal en MHz (20/40/80/160) desde wifi_ap_record_t.bandwidth. */
 } wardrive_ap_record_t;
 
 /** Resultado crudo de un escaneo (metadatos + registros de AP + captura promiscua). */

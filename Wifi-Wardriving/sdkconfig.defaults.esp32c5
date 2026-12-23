@@ -1,0 +1,35 @@
+# Defaults ESPECÍFICOS del ESP32-C5 (Waveshare ESP32-C5-PICO / C5-MINI-1-N4, 4 MB).
+#
+# Selecciona el target con `idf.py set-target esp32c5`; ESP-IDF aplicará
+# automáticamente este fichero (sdkconfig.defaults.<target>) al generar el
+# sdkconfig. Este fichero NO elige el target por sí solo.
+#
+# A diferencia del S3, el C5 es Wi-Fi 6 dual-band: barre y escucha tanto en
+# 2.4 GHz como en 5 GHz. Particiones propias (4 MB) y el buffer PCAP reducido
+# porque el C5 solo tiene 384 KB de HP SRAM y una única core RISC-V.
+
+# Dual-band: activa WIFI_BAND_MODE_AUTO y añade el subconjunto 5 GHz al barrido.
+# España (ETSI): 2.4 GHz 1-13 y 5 GHz 36-64 / 100-144 (los 149-165 son banda
+# estrecha de 25 mW en la UE, no Wi-Fi). Ajusta CONFIG_WARDRIVE_COUNTRY_CODE
+# en menuconfig si auditas en otro país.
+CONFIG_WARDRIVE_COUNTRY_CODE="ES"
+CONFIG_WARDRIVE_5GHZ=y
+CONFIG_WARDRIVE_5G_CH_ETSI=y
+CONFIG_WARDRIVE_DWELL_PASSIVE_MS=200
+
+# Flash de 4 MB y tabla propia (partitions_c5.csv) con factory de 3 MB.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_c5.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_c5.csv"
+
+# RAM: el C5 tiene 384 KB de HP SRAM (frente a 512 KB del S3) y una sola core.
+# Recortamos los buffers estáticos que más pesan sin perder el sniffer:
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
+CONFIG_WARDRIVE_PCAP_BUF_KB=16
+CONFIG_WARDRIVE_RING_SLOTS=6
+CONFIG_WARDRIVE_MAX_APS=96
+
+# Una sola core (RISC-V monocore): FreeRTOS en modo unicore.
+CONFIG_FREERTOS_UNICORE=y

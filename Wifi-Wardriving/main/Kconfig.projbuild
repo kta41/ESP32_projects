@@ -55,6 +55,69 @@ menu "Wardrive (sensor sigiloso)"
             40 = 10 dBm (mínimo práctico del ESP32-S3). Rango válido 8-84.
             Se aplica justo después de esp_wifi_start() (ROADMAP §3.2).
 
+    config WARDRIVE_DWELL_PASSIVE_MS
+        int "Dwell pasivo por canal (ms)"
+        range 100 1500
+        default 300
+        help
+            Tiempo de escucha por canal en el barrido pasivo. Con más canales
+            (5 GHz) el escaneo crece en proporción: 22 canales × 300 ms ≈ 6.6 s.
+            Valores > 1500 ms pueden provocar la desconexión del STA.
+
+    # ------------------------------------------------------------------
+    # Banda 5 GHz (solo ESP32-C5 y posteriores con SOC_WIFI_SUPPORT_5G)
+    # ------------------------------------------------------------------
+    config WARDRIVE_COUNTRY_CODE
+        string "Código de país/región ISO (p.ej. ES, US, JP; vacío = 01 mundial)"
+        default "ES"
+        help
+            País regulatorio con el que el driver habilita los canales 5 GHz
+            permitidos (esp_wifi_set_country_code con 802.11d desactivado, es
+            decir, política MANUAL para que el hotspot móvil no la sobrescriba).
+
+            Por defecto "ES" (España, ETSI): 2.4 GHz 1-13 y 5 GHz 36-64 / 100-144.
+            VACÍO = se deja el país por defecto "01" (world safe mode), que
+            limita el 5 GHz a los canales 36-60. Configura tu país real antes de
+            auditar 5 GHz, respetando la normativa local (DFS, potencia, etc.).
+
+    config WARDRIVE_5GHZ
+        bool "Escaneo dual-band 2.4 + 5 GHz (band mode AUTO)"
+        depends on SOC_WIFI_SUPPORT_5G
+        default y
+        help
+            Activa WIFI_BAND_MODE_AUTO (el ESP32-C5 no puede 2.4 y 5 GHz a la
+            vez, pero sí conmutar de banda) y añade la banda de 5 GHz al barrido
+            pasivo mediante wifi_scan_config_t.channel_bitmap.
+
+            El sniffer promiscuo y el PCAP/Radiotap siguen funcionando en la
+            banda en la que esté sintonizada la radio en cada momento.
+
+    choice WARDRIVE_5G_CHANNEL_SET
+        prompt "Canales 5 GHz incluidos en el barrido"
+        depends on WARDRIVE_5GHZ
+        default WARDRIVE_5G_CH_ETSI
+        help
+            Subconjunto de canales 5 GHz que se añade al escaneo pasivo.
+
+            En la UE/ETSI (España incluida) solo 36-64 y 100-144 son canales
+            Wi-Fi de uso libre: los canales 149-165 son de banda estrecha
+            (25 mW, EN 300 440) y no se usan para Wi-Fi, así que el conjunto
+            ETSI los excluye. Los canales 52-64 y 100-144 son DFS: el C5 solo
+            hace detección pasiva de radar y alargan el ciclo de escaneo.
+
+        config WARDRIVE_5G_CH_UNII1_3
+            bool "UNII-1 + UNII-3 (36-48, 149-165) — sin DFS (EE. UU. / no ETSI)"
+
+        config WARDRIVE_5G_CH_ETSI
+            bool "UNII-1 + UNII-2 + UNII-2C (36-64, 100-144) — ETSI/EU, sin UNII-3"
+
+        config WARDRIVE_5G_CH_UNII1
+            bool "Solo UNII-1 (36-48) — barrido más rápido"
+
+        config WARDRIVE_5G_CH_ALL
+            bool "Todos (36-64, 100-144, 149-177) — incluye DFS"
+    endchoice
+
     config WARDRIVE_WIFI_ALL_CHANNEL_SCAN
         bool "Fallback: escaneo completo de canales al asociar"
         default n

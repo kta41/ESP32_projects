@@ -19,6 +19,8 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
+#include "wifi_mgr.h"
+
 static const char *TAG = "DEAUTH_TX";
 
 /* ---------------- Estado: cola + rate limiting + contadores ---------------- */
@@ -41,8 +43,8 @@ typedef struct __attribute__((packed)) {
     uint16_t reason;        /* Código de razón (little-endian en aire). */
 } dot11_deauth_t;
 
-/** BSSID/STA "FF:FF:FF:FF:FF:FF" (broadcast a todos los clientes del BSS). */
-static const uint8_t k_broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+/* Nota: el destino broadcast (FF:FF:FF:FF:FF:FF) lo rellena el canal de control
+ * deauth_udp.c cuando el CLI no especifica una STA concreta. */
 
 /* ---------------- API pública ---------------- */
 
@@ -102,7 +104,10 @@ void deauth_tx_service(deauth_cycle_stats_t *out)
         wifi_second_chan_t segundo = WIFI_SECOND_CHAN_NONE;
         bool asociada = (esp_wifi_get_channel(&canal_actual, &segundo) == ESP_OK);
 
-        if (req.channel >= 1 && req.channel <= 14) {
+        /* Canal válido en 2.4 GHz (1-14) o 5 GHz (36-177, paso 4). En 5 GHz
+         * el canal secundario se deduce del primario (HT40/80), así que se
+         * pasa siempre WIFI_SECOND_CHAN_NONE. */
+        if (req.channel >= 1 && req.channel <= 177) {
             esp_err_t err = esp_wifi_set_channel(req.channel, WIFI_SECOND_CHAN_NONE);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "set_channel(%u): %s", req.channel, esp_err_to_name(err));
@@ -139,8 +144,8 @@ void deauth_tx_service(deauth_cycle_stats_t *out)
                  (unsigned)enviadas, req.count, req.channel, req.reason,
                  s_total_frames, (unsigned)CONFIG_WARDRIVE_DEAUTH_MAX_TOTAL);
 
-        /* Restaurar el canal del hotspot si estábamos asociados. */
-        if (asociada && canal_actual >= 1 && canal_actual <= 14) {
+        /* Restaurar el canal del hotspot si estábamos asociados (2.4 o 5 GHz). */
+        if (asociada && canal_actual >= 1) {
             esp_wifi_set_channel(canal_actual, segundo);
         }
         vTaskDelay(pdMS_TO_TICKS(50));

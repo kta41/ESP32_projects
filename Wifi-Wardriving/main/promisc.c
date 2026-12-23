@@ -135,7 +135,16 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
     const uint8_t *hdr = pkt->payload;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    /* ESP32-C5 (MAC v3, Wi-Fi 6): dump_len es la MPDU SIN los 4 B de FCS;
+     * sig_len puede incluir el FCS, así que usamos dump_len directamente. */
+    unsigned len = pkt->rx_ctrl.dump_len;
+    bool len_incluye_fcs = false;
+#else
+    /* ESP32-S3 y anteriores: sig_len incluye los 4 bytes de FCS. */
     unsigned len = pkt->rx_ctrl.sig_len;
+    bool len_incluye_fcs = true;
+#endif
     if (len < 24) {
         return;
     }
@@ -167,8 +176,9 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         }
     }
 
-    /* El driver WiFi del ESP32 incluye 4 bytes de FCS al final de sig_len. */
-    uint16_t payload_no_fcs = (len > 28) ? (uint16_t)(len - 4) : (uint16_t)len;
+    /* El driver WiFi del ESP32-S3 incluye 4 bytes de FCS al final de sig_len;
+     * en el C5 (Wi-Fi 6) dump_len ya excluye el FCS. */
+    uint16_t payload_no_fcs = (len_incluye_fcs && len > 28) ? (uint16_t)(len - 4) : (uint16_t)len;
     bool skip_pcap = false;
     const uint8_t *frame_bssid = NULL;
     const uint8_t *frame_sta = NULL;

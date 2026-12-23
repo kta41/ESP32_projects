@@ -14,6 +14,7 @@
 #include "freertos/portmacro.h"
 #include "scanner.h"
 #include "sdkconfig.h"
+#include "wifi_mgr.h"
 
 #ifndef CONFIG_WARDRIVE_PCAP_ENABLE
 #define CONFIG_WARDRIVE_PCAP_ENABLE 1
@@ -48,6 +49,9 @@ typedef struct __attribute__((packed)) {
  *   - Offset 10: uint16_t chan_flags (alineado a 2 bytes)
  *   - Offset 12: int8_t   antenna_signal (dBm)
  *   - Offset 13: uint8_t  padding (para cerrar en 14 bytes, múltiplo de 2)
+ *
+ * Los flags de canal distinguen 2.4 GHz (0x0080) de 5 GHz (0x0100) para que
+ * Wireshark/tcpdump muestren la frecuencia correcta en capturas del ESP32-C5.
  */
 typedef struct __attribute__((packed)) {
     uint8_t  it_version;     /* 0 */
@@ -76,15 +80,21 @@ static uint16_t s_auth_count = 0;
 /* Estadísticas del ciclo actual. */
 static pcap_cycle_stats_t s_cycle_stats;
 
+/* Frecuencia del canal (2.4/5 GHz) y flags de espectro Radiotap. */
 static uint16_t channel_to_freq_mhz(uint8_t ch)
 {
-    if (ch >= 1 && ch <= 13) {
-        return (uint16_t)(2407 + ch * 5);
+    return wifi_mgr_channel_to_freq_mhz(ch);
+}
+
+/* IEEE 802.11 Radiotap channel flags: 0x0080 = 2 GHz spectrum,
+ * 0x0100 = 5 GHz spectrum, 0x0040 = OFDM. */
+static uint16_t channel_to_radiotap_flags(uint8_t ch)
+{
+    if (wifi_mgr_channel_is_5ghz(ch)) {
+        /* 5 GHz es siempre OFDM (11a/an/ac/ax). */
+        return 0x0100U | 0x0040U;
     }
-    if (ch == 14) {
-        return 2484;
-    }
-    return 2412;
+    return 0x0080U; /* 2 GHz spectrum (comportamiento previo del S3) */
 }
 
 /**
@@ -270,7 +280,7 @@ bool pcap_store_record_frame(const uint8_t *payload, uint16_t len,
         .it_len = sizeof(radiotap_hdr_t),
         .it_present = 0x00000028U, /* CHANNEL | DBM_ANTSIGNAL */
         .chan_freq = channel_to_freq_mhz(channel),
-        .chan_flags = 0x0080U,     /* 2 GHz spectrum */
+        .chan_flags = channel_to_radiotap_flags(channel),
         .dbm_antsignal = rssi,
         .pad_end = 0,
     };

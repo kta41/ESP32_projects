@@ -1,0 +1,14 @@
+# Tabla de particiones para ESP32-C5 (4 MB de flash) con fusión BLE.
+#
+# Layout:
+#   - 0x0000-0x1FFF : bootloader secundario (el C5 arranca en 0x2000)
+#   - 0x8000        : tabla de particiones
+#   - 0x9000        : nvs (24 KB)
+#   - 0xf000        : phy_init (4 KB)
+#   - 0x10000       : factory de 3 MB (Wi-Fi 6 + NimBLE + PCAP en RAM)
+#   - resto         : libre (sin OTA ni filesystem: sensor cableado, RAM-only)
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x300000,

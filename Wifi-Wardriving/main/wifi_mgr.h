@@ -6,9 +6,13 @@
  * Fase 1: STA puro con credenciales de Kconfig, MAC aleatoria por sesión,
  * potencia TX mínima, eventos de conexión y reintento rate-limited fuera
  * del handler. El gateway del hotspot es el objetivo del push (Fase 3).
+ *
+ * Multi-target: ESP32-S3 (2.4 GHz) y ESP32-C5 (2.4 + 5 GHz). Las funciones de
+ * banda de abajo permiten a scanner/promisc/pcap/deauth ser agnósticos al SoC.
  */
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "esp_netif_ip_addr.h"
@@ -46,3 +50,17 @@ bool wifi_mgr_get_own_ip(esp_ip4_addr_t *out_ip);
  * @return true si ya nos hemos asociado al menos una vez al hotspot en esta sesión.
  */
 bool wifi_mgr_get_hotspot_bssid(uint8_t out_bssid[6]);
+
+/**
+ * @brief ¿El número de canal pertenece a la banda de 5 GHz?
+ *
+ * Los canales 5 GHz solapan numéricamente con los 2.4 GHz (1-14), por lo que
+ * esta clasificación usa los rangos reales del estándar: 36-177 en pasos de 4.
+ */
+bool wifi_mgr_channel_is_5ghz(uint8_t channel);
+
+/**
+ * @brief Frecuencia central en MHz de un canal (2.4 o 5 GHz).
+ * @return 2412 como fallback si el canal no es válido en ninguna banda.
+ */
+uint16_t wifi_mgr_channel_to_freq_mhz(uint8_t channel);

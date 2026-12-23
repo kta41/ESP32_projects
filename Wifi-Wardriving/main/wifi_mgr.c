@@ -1,5 +1,9 @@
 /*
  * wifi_mgr — gestión del STA «sigiloso» (ROADMAP §3.2).
+ *
+ * Multi-target: ESP32-S3 (2.4 GHz) y ESP32-C5 (2.4 + 5 GHz, Wi-Fi 6). En el C5
+ * se fija el país regulatorio y el band mode AUTO para poder barrer y escuchar
+ * también en 5 GHz.
  */
 
 #include "wifi_mgr.h"
@@ -110,6 +114,19 @@ esp_err_t wifi_mgr_init(void)
     wifi_init_config_t cfg_init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg_init), TAG, "Fallo en esp_wifi_init");
 
+    /* País regulatorio (C5): MANUAL para que el hotspot móvil no nos recorte
+     * los canales 5 GHz con su IE de país. "01" = world safe mode (36-60). */
+    if (CONFIG_WARDRIVE_COUNTRY_CODE[0] != '\0') {
+        esp_err_t err_pais = esp_wifi_set_country_code(CONFIG_WARDRIVE_COUNTRY_CODE, false);
+        if (err_pais == ESP_OK) {
+            ESP_LOGI(TAG, "País regulatorio: %s (política manual)",
+                     CONFIG_WARDRIVE_COUNTRY_CODE);
+        } else {
+            ESP_LOGW(TAG, "País '%s' rechazado (%s): se mantiene '01'",
+                     CONFIG_WARDRIVE_COUNTRY_CODE, esp_err_to_name(err_pais));
+        }
+    }
+
     /* MAC aleatoria por sesión, ANTES de esp_wifi_start() (§3.2):
      * bit0 = 0 (unicast) y bit1 = 1 (locally administered); resto aleatorio. */
     uint8_t mac[6];
@@ -149,6 +166,19 @@ esp_err_t wifi_mgr_init(void)
                         TAG, "No se pudo registrar el handler de IP_EVENT");
 
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Fallo en esp_wifi_start");
+
+    /* Band mode tras esp_wifi_start() (API requirement del driver):
+     * AUTO = 2.4 + 5 GHz con conmutación de banda; el C5 no es dual-band
+     * simultáneo, pero sí puede barrer y asociarse en ambas. */
+#if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ
+    esp_err_t err_banda = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    if (err_banda == ESP_OK) {
+        ESP_LOGI(TAG, "Band mode: 2.4 GHz + 5 GHz (AUTO)");
+    } else {
+        ESP_LOGW(TAG, "Band mode AUTO no aplicado (%s): solo 2.4 GHz",
+                 esp_err_to_name(err_banda));
+    }
+#endif
 
     /* Potencia TX mínima DESPUÉS de esp_wifi_start() (§3.2). */
     ESP_RETURN_ON_ERROR(esp_wifi_set_max_tx_power((int8_t)CONFIG_WARDRIVE_TX_POWER),
@@ -233,4 +263,38 @@ bool wifi_mgr_get_hotspot_bssid(uint8_t out_bssid[6])
     }
     memcpy(out_bssid, s_bssid_propio, 6);
     return true;
+}
+
+bool wifi_mgr_channel_is_5ghz(uint8_t channel)
+{
+    /* Rangos reales del 5 GHz (UNII-1..4): 36-64, 100-144 y 149-177, paso 4. */
+    if (channel < 36) {
+        return false;
+    }
+    if (channel <= 64) {
+        return ((channel - 36) % 4) == 0;
+    }
+    if (channel >= 100 && channel <= 144) {
+        return ((channel - 100) % 4) == 0;
+    }
+    if (channel >= 149 && channel <= 177) {
+        return ((channel - 149) % 4) == 0;
+    }
+    return false;
+}
+
+uint16_t wifi_mgr_channel_to_freq_mhz(uint8_t channel)
+{
+    /* 2.4 GHz: ch 1-13 = 2407 + 5·ch; ch 14 = 2484 MHz. */
+    if (channel >= 1 && channel <= 13) {
+        return (uint16_t)(2407 + channel * 5);
+    }
+    if (channel == 14) {
+        return 2484;
+    }
+    /* 5 GHz: ch 36-177 = 5000 + 5·ch. */
+    if (wifi_mgr_channel_is_5ghz(channel)) {
+        return (uint16_t)(5000 + channel * 5);
+    }
+    return 2412;
 }

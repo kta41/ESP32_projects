@@ -21,6 +21,8 @@
 #include "cJSON.h"
 #include "esp_timer.h"
 
+#include "wifi_mgr.h"
+
 typedef struct {
     char *buf;
     size_t len;
@@ -234,7 +236,7 @@ static void emit_device_json(jbuf_t *jb, const wardrive_ap_record_t *ap)
     char bssid[18] = {0};
     bssid_to_str(ap->bssid, bssid, sizeof(bssid));
 
-    char proto[4];
+    char proto[12]; /* máx real: "bganacax" + NUL */
     size_t p = 0;
     if (ap->phy_11b) {
         proto[p++] = 'b';
@@ -242,8 +244,19 @@ static void emit_device_json(jbuf_t *jb, const wardrive_ap_record_t *ap)
     if (ap->phy_11g) {
         proto[p++] = 'g';
     }
+    if (ap->phy_11a) {
+        proto[p++] = 'a';
+    }
     if (ap->phy_11n) {
         proto[p++] = 'n';
+    }
+    if (ap->phy_11ac) {
+        proto[p++] = 'a';
+        proto[p++] = 'c';
+    }
+    if (ap->phy_11ax) {
+        proto[p++] = 'a';
+        proto[p++] = 'x';
     }
     proto[p] = '\0';
 
@@ -264,8 +277,10 @@ static void emit_device_json(jbuf_t *jb, const wardrive_ap_record_t *ap)
     if (ap->phy_lr) {
         jbuf_raw(jb, ",\"lr\":true", 10);
     }
-    jbuf_printf(jb, ",\"band_mhz\":%d,\"wps\":%s,\"hidden\":%s}",
-                ap->second == WIFI_SECOND_CHAN_NONE ? 20 : 40,
+    jbuf_printf(jb, ",\"band_mhz\":%u,\"freq_mhz\":%u,\"band\":\"%s\",\"wps\":%s,\"hidden\":%s}",
+                (unsigned)(ap->bw != 0 ? ap->bw : (ap->second == WIFI_SECOND_CHAN_NONE ? 20 : 40)),
+                (unsigned)wifi_mgr_channel_to_freq_mhz(ap->primary),
+                ap->band5g ? "5G" : "2.4G",
                 ap->wps ? "true" : "false",
                 longitud == 0 ? "true" : "false");
 }

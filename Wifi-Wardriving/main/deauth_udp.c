@@ -115,7 +115,7 @@ static void udp_task(void *pv)
             req.reason = (reason_j != NULL && cJSON_IsNumber(reason_j)) ? (uint16_t)reason_j->valueint : 1;
             req.count = (count_j != NULL && cJSON_IsNumber(count_j)) ? (uint8_t)count_j->valueint : 1;
 
-            if (!ok || req.channel < 1 || req.channel > 14 || req.count < 1) {
+            if (!ok || req.channel < 1 || req.channel > 177 || req.count < 1) {
                 send_json(sock, &src, "{\"type\":\"error\",\"error\":\"bad_request\"}");
             } else {
                 if (req.count > CONFIG_WARDRIVE_DEAUTH_MAX_BURST) {

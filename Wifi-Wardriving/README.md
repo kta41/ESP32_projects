@@ -1,6 +1,6 @@
-# 📡 Wi-Fi & BLE Wardriving Sensor (ESP32-S3)
+# 📡 Wi-Fi & BLE Wardriving Sensor (ESP32-S3 / ESP32-C5)
 
-Multi-protocol stealth **802.11 + Bluetooth Low Energy (BLE)** reconnaissance sensor built on **ESP-IDF v6.1** for the **ESP32-S3**. It operates as a low-power STA client connected to a mobile hotspot (visible or hidden), executes passive 2.4 GHz sweeps alongside 802.11 promiscuous sniffing, selective **PCAP + Radiotap** handshake capture, and concurrent **NimBLE passive observation**, buffers telemetry in a compact RAM ring buffer, and streams **JSONL v1 (`POST /scans`)** + **PCAP (`POST /pcap`)** batches to the unified `warwifi` collector running on **Termux / Kali NetHunter**.
+Multi-protocol stealth **802.11 + Bluetooth Low Energy (BLE)** reconnaissance sensor built on **ESP-IDF v6.1** for the **ESP32-S3** (2.4 GHz) and the **ESP32-C5** (**2.4 + 5 GHz dual-band Wi-Fi 6**). It operates as a low-power STA client connected to a mobile hotspot (visible or hidden), executes passive sweeps (2.4 GHz, plus 5 GHz on the C5) alongside 802.11 promiscuous sniffing, selective **PCAP + Radiotap** handshake capture, and concurrent **NimBLE passive observation**, buffers telemetry in a compact RAM ring buffer, and streams **JSONL v1 (`POST /scans`)** + **PCAP (`POST /pcap`)** batches to the unified `warwifi` collector running on **Termux / Kali NetHunter**.
 
 > 🛰️ **Central Intelligence & Analysis Hub (Docker Web Console):**
 > Visual correlation, multi-session device/network tracking, cross-protocol Wi-Fi ↔ BLE timelines, the 40,355-entry IEEE OUI database, and persistent entity tagging live in the dedicated [**kta41/SIGINT-Console**](https://github.com/kta41/SIGINT-Console) repository — the central intelligence hub for all sensor projects in `ESP32_projects`.
@@ -14,10 +14,12 @@ Multi-protocol stealth **802.11 + Bluetooth Low Energy (BLE)** reconnaissance se
    - Enforces reduced TX power (`CONFIG_WARDRIVE_TX_POWER`, default `40` = 10 dBm).
    - Uses full-channel scan on association (`WIFI_ALL_CHANNEL_SCAN`) so **hidden SSID** hotspots associate reliably out of the box.
    - Coordinates initial boot association, in-progress 802.11/DHCP handshakes, and immediate post-scan reconnection so channel sweeps never starve STA association under Wi-Fi + BLE coexistence.
+   - **Dual-band (ESP32-C5 only)**: sets the regulatory country (`CONFIG_WARDRIVE_COUNTRY_CODE`, `WIFI_COUNTRY_POLICY_MANUAL` so the mobile hotspot cannot downgrade it) right after `esp_wifi_init()`, and enables `WIFI_BAND_MODE_AUTO` after `esp_wifi_start()`. The C5 is not simultaneous dual-band: it hops between 2.4 and 5 GHz, so the sniffer/PCAP always reflect the band the radio is tuned to at that moment.
 2. **Passive 802.11 Scanner + Promiscuous Sniffer & Selective PCAP/Radiotap (`main/scanner.c`, `main/promisc.c`, `main/pcap_store.c`)**:
    - Strict 15 s start-to-start cadence (`vTaskDelayUntil`) using `WIFI_SCAN_TYPE_PASSIVE` (zero probe requests transmitted during channel sweeps) with automatic coexistence dwell adaptation when NimBLE is active.
+   - **Dual-band channel sweep (ESP32-C5)**: `CONFIG_WARDRIVE_5GHZ` fills `wifi_scan_config_t.channel_bitmap` with the chosen 5 GHz subset — `ETSI/EU` (36-64 + 100-144, default, **Spain**), `UNII-1 + UNII-3` (36-48 + 149-165, US-style), `UNII-1 only`, or `all` (includes DFS); 2.4 GHz is always scanned in full. Dwell per channel is `CONFIG_WARDRIVE_DWELL_PASSIVE_MS` (default 300; 200 on the C5).
    - **Simultaneous promiscuous capture (`WIFI_PKT_MGMT | WIFI_PKT_DATA`)**: extracts associated client stations (`ToDS`/`FromDS` data frames + `Assoc`/`Reassoc`/`Auth` management frames), client `Probe Request` PNLs (searched SSIDs), `Deauth`/`Disassoc` counters, and per-entity PCAP trace flags (`EAPOL`, `DEAUTH`, `ASSOC`, `AUTH`, `PROBE_REQ`, `PROBE_RESP`, `ACTION`, `BEACON`).
-   - **Selective PCAP + Radiotap (`DLT_IEEE802_11_RADIO = 127`)**: buffers raw 802.11 management frames (deduplicated Beacons per BSSID/cycle, Probe Req/Resp, Assoc/Reassoc, Auth, Deauth/Disassoc, Action) and **WPA/WPA2/WPA3 EAPOL handshakes** (`0x888E`) in RAM (`CONFIG_WARDRIVE_PCAP_BUF_KB`, default 16 KB) and streams them via `POST /pcap` to the phone, which writes standard `.pcap` files with UTC-rebased timestamps ready for Wireshark / `hcxpcapngtool` / `hashcat` / `aircrack-ng`.
+   - **Selective PCAP + Radiotap (`DLT_IEEE802_11_RADIO = 127`)**: buffers raw 802.11 management frames (deduplicated Beacons per BSSID/cycle, Probe Req/Resp, Assoc/Reassoc, Auth, Deauth/Disassoc, Action) and **WPA/WPA2/WPA3 EAPOL handshakes** (`0x888E`) in RAM (`CONFIG_WARDRIVE_PCAP_BUF_KB`, default 24 KB) and streams them via `POST /pcap` to the phone, which writes standard `.pcap` files with UTC-rebased timestamps ready for Wireshark / `hcxpcapngtool` / `hashcat` / `aircrack-ng`. Radiotap frequency and spectrum flags are band-aware, so 5 GHz captures decode correctly.
    - **Triple identity exclusion**: automatically strips the ESP32's own MAC, the active hotspot BSSID, the last remembered hotspot BSSID, and `CONFIG_WARDRIVE_WIFI_SSID` from AP lists, promiscuous tables, and `.pcap` captures.
 3. **BLE Fusion (`main/ble_fusion.c`, `main/ble_parser.c`, default `y`)**:
    - A 100 % **passive** NimBLE observer (`passive = 1`, 50 % coexistence duty cycle `30 ms / 60 ms` — never transmits `SCAN_REQ`) runs concurrently with the Wi-Fi stack via `CONFIG_ESP_COEX_SW_COEXIST_ENABLE`.
@@ -75,6 +77,8 @@ Each scan line emitted by the ESP32-S3 and wrapped by `listener.py` follows:
         "group_cipher": "CCMP",
         "proto": "bgn",
         "band_mhz": 20,
+        "freq_mhz": 2437,
+        "band": "2.4G",
         "wps": false,
         "hidden": false
       }
@@ -138,6 +142,13 @@ Each scan line emitted by the ESP32-S3 and wrapped by `listener.py` follows:
 ```
 *(If an SSID contains bytes outside printable ASCII 32–126, they are replaced with `'?'` and `"ssid_hex"` is automatically added with the raw hex bytes. When `CONFIG_WARDRIVE_DEAUTH_ENABLE=y` and bursts occur, an optional `"deauth_tx": {"frames": N, "bursts": M, "rejected": K}` block is appended).*
 
+**Device fields for 5 GHz (ESP32-C5).** `primary_channel` carries the real channel number (e.g. `36`, `149`). `proto` gains the `a`/`ac`/`ax` tokens (`"an"`, `"anacax"`…), `band_mhz` remains the channel **width** (20/40), and two additional keys are always present:
+
+| Key | Meaning |
+| --- | --- |
+| `freq_mhz` | Centre frequency in MHz (`2437` for 2.4 GHz ch 6, `5180` for 5 GHz ch 36) |
+| `band` | `"2.4G"` or `"5G"`, derived from the channel number |
+
 ---
 
 ## 📱 Mobile Collector ([`kta41/SIGINT-Client`](https://github.com/kta41/SIGINT-Client)) & Central Hub ([`kta41/SIGINT-Console`](https://github.com/kta41/SIGINT-Console))
@@ -183,24 +194,34 @@ docker compose up -d --build
 
 ## 🚀 Configuration, Build, and Flash (ESP-IDF v6.1)
 
-Hotspot credentials are configured via `Kconfig` and stored exclusively in your local `sdkconfig` (git-ignored):
+Hotspot credentials are configured via `Kconfig` and stored exclusively in your local `sdkconfig` (git-ignored). The target, flash size and partition table live in per-target defaults files that ESP-IDF applies automatically:
+
+| Target | Defaults file | Flash | Partition CSV | Band |
+| --- | --- | --- | --- | --- |
+| `esp32s3` | `sdkconfig.defaults.esp32s3` | 2 MB | `partitions.csv` (2 MB app) | 2.4 GHz |
+| `esp32c5` | `sdkconfig.defaults.esp32c5` | 4 MB | `partitions_c5.csv` (3 MB app) | 2.4 + 5 GHz |
 
 ```bash
 source "$HOME/.espressif/v6.1/esp-idf/export.sh"
 cd Wifi-Wardriving
+
+# --- ESP32-S3 (2.4 GHz) ---
 idf.py set-target esp32s3
-idf.py menuconfig
-# Navigate to "Wardrive (sensor sigiloso)" -> set hotspot SSID and WPA2 password
+idf.py menuconfig     # Wardrive -> hotspot SSID / WPA2 password
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
+
+# --- ESP32-C5 (2.4 + 5 GHz) ---
+idf.py set-target esp32c5
+idf.py menuconfig     # Wardrive -> SSID/password (país ya fijado: ES)
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-> **Note (2 MB modules):** BLE Fusion raises the binary above the default 1 MB `factory` app partition. The project ships a custom `partitions.csv` (enabled via `CONFIG_PARTITION_TABLE_CUSTOM` in `sdkconfig.defaults`) that allocates the whole 2 MB flash to the app. `idf.py flash` will also write the new partition table automatically.
+> **⚠️ Country code and 5 GHz:** the project ships configured for **Spain** (`CONFIG_WARDRIVE_COUNTRY_CODE="ES"`, ETSI): 2.4 GHz channels 1-13 and 5 GHz channels **36-64 + 100-144**. In the EU, channels 149-165 are 25 mW short-range band, not Wi-Fi, so the `ETSI` set excludes them. Set the ISO code (e.g. `US`, `JP`) if you audit elsewhere, and stay within local regulations (DFS, EIRP). To keep the scan cycle short you can use `CONFIG_WARDRIVE_5G_CH_UNII1` (36-48 only).
 
----
+> **Note (S3, 2 MB modules):** BLE Fusion raises the binary above the default 1 MB `factory` app partition. The project ships a custom `partitions.csv` that allocates the whole 2 MB flash to the app. `idf.py flash` writes the new partition table automatically.
 
-## Responsible Use Notice
-
-This project is designed exclusively for authorized security assessments, spectrum analysis, and educational research in environments you own or have explicit permission to audit.
+> **Note (C5, 4 MB modules):** the C5 has 384 KB of HP SRAM (vs 512 KB on the S3) and a single RISC-V core, so `sdkconfig.defaults.esp32c5` trims Wi-Fi RX buffers, the PCAP buffer, ring slots and max APs. The C5 image currently uses ~1.34 MB of the 3 MB app partition (55 % free).
 
 

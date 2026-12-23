@@ -29,11 +29,59 @@
 
 static const char *TAG = "SCANNER";
 
-/* Dwell pasivo por canal [CONGELADO: ~300 ms/canal → ≈4-5 s por escaneo]. */
-#define DWELL_PASIVO_MS 300
+/* Dwell pasivo por canal (Kconfig; [CONGELADO previo: 300 ms → ≈4-5 s/escaneo]). */
+#define DWELL_PASIVO_MS CONFIG_WARDRIVE_DWELL_PASSIVE_MS
 
 /* Buffer crudo reutilizado cada ciclo (BSS, ~11 KB: §3.6 sin strings JSON). */
 static scan_result_t s_result;
+
+#if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ
+/**
+ * @brief Construye el bitmap de canales 5 GHz según el subconjunto elegido.
+ *
+ * Sin bitmap (ambos campos a 0) el driver barre todos los canales permitidos por
+ * el país regulatorio. Aquí fijamos 2.4 GHz (bit0 = bypass) para que el barrido
+ * use exactamente el rango 1-13 y añadimos los canales 5 GHz seleccionados.
+ */
+static wifi_scan_channel_bitmap_t construir_bitmap_canales(void)
+{
+    wifi_scan_channel_bitmap_t mapa = {0};
+
+    /* 2.4 GHz: bit0 = 1 → "bypass all channels of 2.4GHz" (barrido completo). */
+    mapa.ghz_2_channels = BIT(0);
+
+    /* 5 GHz: bit0 = 0 → se barren solo los bits marcados. */
+#if CONFIG_WARDRIVE_5G_CH_UNII1
+    static const uint8_t canales[] = {36, 40, 44, 48};
+#elif CONFIG_WARDRIVE_5G_CH_ETSI
+    /* ETSI/EU (España): Wi-Fi en 36-64 y 100-144. 149-165 queda fuera porque
+     * en la UE es banda estrecha (25 mW, EN 300 440), no Wi-Fi. */
+    static const uint8_t canales[] = {
+        36, 40, 44, 48,                  /* UNII-1 */
+        52, 56, 60, 64,                  /* UNII-2A (DFS) */
+        100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, /* UNII-2C (DFS) */
+    };
+#elif CONFIG_WARDRIVE_5G_CH_ALL
+    static const uint8_t canales[] = {
+        36, 40, 44, 48,                  /* UNII-1 */
+        52, 56, 60, 64,                  /* UNII-2A (DFS) */
+        100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, /* UNII-2C (DFS) */
+        149, 153, 157, 161, 165, 169, 173, 177,                    /* UNII-3/4 */
+    };
+#else
+    /* WARDRIVE_5G_CH_UNII1_3 (default de compilación): sin DFS. */
+    static const uint8_t canales[] = {
+        36, 40, 44, 48,                  /* UNII-1 */
+        149, 153, 157, 161, 165,         /* UNII-3 */
+    };
+#endif
+
+    for (size_t i = 0; i < sizeof(canales) / sizeof(canales[0]); i++) {
+        mapa.ghz_5_channels |= CHANNEL_TO_BIT(canales[i]);
+    }
+    return mapa;
+}
+#endif /* CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ */
 
 /**
  * @brief Ejecuta un escaneo pasivo bloqueante y rellena res.
@@ -56,6 +104,11 @@ static bool escanear_pasivo(scan_result_t *res)
         .scan_time.passive = DWELL_PASIVO_MS,
 #endif
     };
+
+#if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ
+    /* Barrido dual-band: 2.4 GHz completo + subconjunto 5 GHz elegido. */
+    cfg.channel_bitmap = construir_bitmap_canales();
+#endif
 
     int64_t t_inicio = esp_timer_get_time();
     wifi_mgr_pause_connect_for_scan();
@@ -115,6 +168,22 @@ static bool escanear_pasivo(scan_result_t *res)
             dst->phy_11g = rec.phy_11g;
             dst->phy_11n = rec.phy_11n;
             dst->phy_lr = rec.phy_lr;
+            dst->phy_11a = rec.phy_11a;
+            dst->phy_11ac = rec.phy_11ac;
+            dst->phy_11ax = rec.phy_11ax;
+            dst->band5g = wifi_mgr_channel_is_5ghz(rec.primary) ? 1 : 0;
+            /* Ancho real: en 5 GHz un AP puede anunciar 80/160 MHz y el campo
+             * `second` (HT40) no lo refleja. */
+            switch (rec.bandwidth) {
+                case WIFI_BW40:  dst->bw = 40;  break;
+                case WIFI_BW80:  dst->bw = 80;  break;
+                case WIFI_BW160: dst->bw = 160; break;
+                case WIFI_BW80_BW80: dst->bw = 80; break;
+                case WIFI_BW20:
+                default:
+                    dst->bw = (rec.second == WIFI_SECOND_CHAN_NONE) ? 20 : 40;
+                    break;
+            }
             dst->wps = rec.wps;
         }
     }
@@ -164,9 +233,16 @@ static void tarea_escaneo(void *pv)
             push_report_t rep = pusher_flush_pending();
             pusher_flush_pcap(s_result.scan_id, &rep.pcap_bytes_sent, &rep.pcap_pkts_sent);
 
-            ESP_LOGI(TAG, "Escaneo #%" PRIu32 ": %u redes, %u clientes, %u probes, %" PRIu32 " deauth, %" PRIu32 " eapol (%" PRIu32 ".%" PRIu32 " s) | "
+            uint16_t ap5 = 0;
+            for (uint16_t i = 0; i < s_result.num_records; i++) {
+                if (s_result.records[i].band5g) {
+                    ap5++;
+                }
+            }
+
+            ESP_LOGI(TAG, "Escaneo #%" PRIu32 ": %u redes (%u de 5GHz), %u clientes, %u probes, %" PRIu32 " deauth, %" PRIu32 " eapol (%" PRIu32 ".%" PRIu32 " s) | "
                           "%u BLE unicos | push: %s (%u B jsonl, %" PRIu32 " pkts/%u B pcap, %u pend) | heap=%lu B",
-                     s_result.scan_id, s_result.stored,
+                     s_result.scan_id, s_result.stored, ap5,
                      s_result.promisc.num_clients, s_result.promisc.num_probes,
                      s_result.promisc.deauth_frames, s_result.promisc.eapol_frames,
                      s_result.duration_ms / 1000, (s_result.duration_ms % 1000) / 100,
