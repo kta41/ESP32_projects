@@ -172,6 +172,57 @@ static void udp_task(void *pv)
                      (int)p.errs[0], (int)p.errs[1], (int)p.errs[2],
                      (int)p.errs[3], (int)p.errs[4], (int)p.errs[5]);
             send_json(sock, &src, resp);
+        } else if (cmd != NULL && strcmp(cmd, "btm") == 0) {
+            /* BTM (802.11v): {cmd:"btm", bssid, sta, cand, cand_channel, count}.
+             * Action frame en vez de deauth: el blob del C5 la acepta
+             * (verificado con deauth_probe). */
+            btm_request_t req = {0};
+            const char *bssid_s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "bssid"));
+            const char *sta_s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "sta"));
+            const char *cand_s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "cand"));
+            cJSON *ch_j = cJSON_GetObjectItem(root, "channel");
+            cJSON *cch_j = cJSON_GetObjectItem(root, "cand_channel");
+            cJSON *cnt_j = cJSON_GetObjectItem(root, "count");
+
+            req.channel = (ch_j != NULL && cJSON_IsNumber(ch_j)) ? (uint8_t)ch_j->valueint : 0;
+            req.cand_chan = (cch_j != NULL && cJSON_IsNumber(cch_j))
+                                ? (uint8_t)cch_j->valueint : req.channel;
+            req.count = (cnt_j != NULL && cJSON_IsNumber(cnt_j)) ? (uint8_t)cnt_j->valueint : 3;
+            if (req.count > 8) {
+                req.count = 8;
+            }
+            bool ok_btm = parse_mac(bssid_s, req.bssid) && parse_mac(cand_s, req.cand);
+            if (sta_s != NULL && sta_s[0] != '\0') {
+                ok_btm = parse_mac(sta_s, req.sta) && ok_btm;
+            } else {
+                memset(req.sta, 0xFF, 6);
+            }
+            if (!ok_btm || req.channel < 1 || req.channel > 177) {
+                send_json(sock, &src, "{\"type\":\"error\",\"error\":\"bad_request\"}");
+            } else if (btm_tx_enqueue(&req)) {
+                char resp[80];
+                snprintf(resp, sizeof(resp), "{\"type\":\"btm_queued\",\"count\":%u}",
+                         (unsigned)req.count);
+                send_json(sock, &src, resp);
+            } else {
+                send_json(sock, &src, "{\"type\":\"error\",\"error\":\"queue_full\"}");
+            }
+        } else if (cmd != NULL && strcmp(cmd, "btm_result") == 0) {
+            btm_result_t r;
+            if (!btm_tx_last_result(&r)) {
+                send_json(sock, &src, "{\"type\":\"btm_result\",\"valid\":false}");
+            } else {
+                char resp[200];
+                snprintf(resp, sizeof(resp),
+                         "{\"type\":\"btm_result\",\"valid\":true,\"seq\":%u,"
+                         "\"frames\":%u,\"requested\":%u,\"err\":%d,"
+                         "\"sta\":\"%02X:%02X:%02X:%02X:%02X:%02X\"}",
+                         (unsigned)r.seq, (unsigned)r.frames,
+                         (unsigned)r.requested, (int)r.last_err,
+                         r.sta[0], r.sta[1], r.sta[2],
+                         r.sta[3], r.sta[4], r.sta[5]);
+                send_json(sock, &src, resp);
+            }
         } else if (cmd != NULL && strcmp(cmd, "wps") == 0) {
             /* Enrollee WPS: {cmd:"wps", bssid, ssid, channel}. */
             wps_capture_req_t req = {0};

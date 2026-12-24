@@ -123,3 +123,46 @@ void deauth_tx_probe(deauth_probe_t *out);
 
 /** @brief Copia el resultado de la última sonda. false si nunca se ejecutó. */
 bool deauth_tx_last_probe(deauth_probe_t *out);
+
+/* ---------------- BTM: BSS Transition Management (802.11v) ----------------
+ *
+ * Sustituto de la deauth en chips con el blob endurecido. Para evitar el
+ * filtro por tipo de trama, BTM es una ACTION frame: el C5 la acepta (verificado
+ * con deauth_probe: "action":0 mientras "deauth":258).
+ *
+ * No echa al cliente a la fuerza: le envía una "recomendación" (WNM BSS
+ * Transition Management Request, categoría 7, action 7) indicando un BSSID
+ * candidato al que moverse. Un cliente que acepta se desasocia y reasocia
+ * contra ese candidato, y ese tránsito es lo que el sniffer captura.
+ *
+ * Requiere que el cliente tenga 802.11v habilitado; si no, se ignora (o
+ * responde declinando). Es menos agresivo y menos detectable que una deauth,
+ * pero también menos fiable.
+ */
+typedef struct {
+    uint8_t sta[6];      /**< Cliente objetivo. */
+    uint8_t bssid[6];    /**< BSSID actual del cliente (addr2/addr3). */
+    uint8_t cand[6];     /**< BSSID candidato al que le "sugerimos" ir. */
+    uint8_t channel;     /**< Canal del AP actual. */
+    uint8_t cand_chan;   /**< Canal del candidato. */
+    uint8_t cand_opclass;/**< Operating class del candidato (81 = 2.4 GHz). */
+    uint8_t count;       /**< Repeticiones (1-8). */
+} btm_request_t;
+
+/** Resultado de la última ráfaga BTM. */
+typedef struct {
+    uint32_t seq;
+    uint32_t frames;    /**< Action frames aceptadas por el driver. */
+    uint32_t requested;
+    int32_t  last_err;
+    uint8_t  sta[6];
+} btm_result_t;
+
+/** @brief Encola una recomendación BTM (ejecutada por el task de escaneo). */
+bool btm_tx_enqueue(const btm_request_t *req);
+
+/** @brief Copia el resultado de la última ráfaga BTM. */
+bool btm_tx_last_result(btm_result_t *out);
+
+/** @brief Ejecuta las peticiones BTM encoladas. Llamar desde el task de escaneo. */
+void btm_tx_service(void);

@@ -214,6 +214,7 @@ static bool escanear_pasivo(scan_result_t *res)
     promisc_collect_and_reset(&res->promisc);
     ble_fusion_collect_and_reset(&res->ble);
     deauth_tx_service(&res->deauth_tx);
+    btm_tx_service(); /* recomendaciones BTM (acción 802.11v, no deauth) */
 
     res->scan_id = session_next_scan_id();
     /* Reanudar la conexión al hotspot SÓLO cuando los datos ya están copiados
