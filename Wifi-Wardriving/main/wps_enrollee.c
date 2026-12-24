@@ -378,15 +378,25 @@ static void parse_m2(const uint8_t *tlvs, uint16_t len)
 /* Vuelve a la configuración del hotspot para que wifi_mgr reconecte. */
 static void restaurar_hotspot(void)
 {
-    wifi_config_t cfg = { 0 };
-    strlcpy((char *)cfg.sta.ssid, CONFIG_WARDRIVE_WIFI_SSID, sizeof(cfg.sta.ssid));
-    strlcpy((char *)cfg.sta.password, CONFIG_WARDRIVE_WIFI_PASS, sizeof(cfg.sta.password));
-    cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-    esp_wifi_disconnect();
-    esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    esp_wifi_connect();
+    /* NO reconstruir la config ni llamar a esp_wifi_connect() aquí.
+     *
+     * Antes esta función hacía disconnect + set_config + connect, y eso chocaba
+     * con wifi_mgr, que también reconecta desde su timer y desde
+     * resume_connect_after_scan(). Dos esp_wifi_connect() concurrentes sobre la
+     * misma STA dejan lwIP en "Connection already in progress" y el sensor
+     * pierde la red y con ella el canal de control UDP (se veía como
+     * transport_base: Poll timeout... errno=Connection already in progress).
+     *
+     * Tampoco hay que reescribir la config: wifi_mgr ya la tiene puesta, con su
+     * pmf_cfg y su umbral de authmode. Sobrescribirla desde aquí perdía esos
+     * ajustes y era otra fuente de fallos.
+     *
+     * Lo único que hace falta es devolver el mando a wifi_mgr y dejar que él
+     * reconecte con su rate-limit. */
+    wifi_mgr_restore_sta_config();
+    /* Y después devolver el mando a wifi_mgr, que reconecta con su rate-limit
+     * (no llamamos a esp_wifi_connect aquí para no competir con su timer). */
+    wifi_mgr_resume_connect_after_scan();
 }
 
 static void sesion_terminar(const char *status, bool ok)
@@ -394,6 +404,9 @@ static void sesion_terminar(const char *status, bool ok)
     strlcpy(s_result.status, status, sizeof(s_result.status));
     s_result.ok = ok;
     s_result.valid = true;
+    /* Liberar el canal SIEMPRE: se fijó con lock_channel antes de asociar y
+     * si no se suelta, el scanner deja de barrer y el sensor se queda mudo. */
+    wifi_mgr_unlock_channel();
     restaurar_hotspot();
     s_busy = false;
     ESP_LOGW(TAG, "Sesión WPS: %s (ok=%d)", s_result.status, (int)s_result.ok);
@@ -439,16 +452,26 @@ static void ejecutar_sesion(const wps_capture_req_t *req)
         sesion_terminar("cfg_error", false);
         return;
     }
+
+    /* FIJAR EL CANAL del objetivo antes de asociar. Sin esto, wifi_mgr deja la
+     * radio en el canal del hotspot, la asociación con el AP objetivo puede
+     * costar segundos (o fallar) y la ventana del timeout se agota.
+     * lock_channel además bloquea el barrido del scanner y el reintento de
+     * wifi_mgr, que si no compiten por la radio. */
+    wifi_mgr_lock_channel(req->channel);
+
     if (esp_wifi_connect() != ESP_OK) {
         sesion_terminar("connect_error", false);
         return;
     }
 
-    /* Esperar asociación (el evento lo gestiona wifi_mgr; aquí sondeamos). */
+    /* Esperar asociación (el evento lo gestiona wifi_mgr; aquí sondeamos).
+     * Antes eran 2 s fijos: muy justo cuando el AP está débil o hay roaming.
+     * Ahora se usa el timeout configurado, que el operador controla. */
     int64_t t0 = esp_timer_get_time();
     const int64_t limite_us = (int64_t)CONFIG_WARDRIVE_WPS_ENROLLEE_TIMEOUT_S * 1000000LL;
 
-    while ((esp_timer_get_time() - t0) < 2000000LL) {
+    while ((esp_timer_get_time() - t0) < limite_us / 2) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
             memcmp(ap.bssid, req->bssid, 6) == 0) {
@@ -939,6 +962,31 @@ static bool extraer_credenciales(const uint8_t *plain, uint16_t plen)
 
 /* ---------- API pública ---------- */
 
+/* Task dedicado del enrollee: única tarea que toca la radio para WPS. */
+static void tarea_wps(void *pv)
+{
+    (void)pv;
+    for (;;) {
+        wps_capture_req_t req;
+        if (s_req_queue != NULL &&
+            xQueueReceive(s_req_queue, &req, pdMS_TO_TICKS(200)) == pdTRUE) {
+            s_busy = true;
+            ejecutar_sesion(&req);
+            continue;
+        }
+
+        char pin[9];
+        if (s_fin_queue != NULL &&
+            xQueueReceive(s_fin_queue, pin, pdMS_TO_TICKS(200)) == pdTRUE) {
+            s_busy = true;
+            ejecutar_finalizacion(pin);
+            continue;
+        }
+
+        /* Nada que hacer: comprobar la cola otra vez en 200 ms. */
+    }
+}
+
 void wps_enrollee_init(void)
 {
     memset(&s_result, 0, sizeof(s_result));
@@ -951,11 +999,40 @@ void wps_enrollee_init(void)
     s_fin_queue = xQueueCreate(1, sizeof(s_result.creds.pin));
     if (s_fin_queue == NULL) {
         ESP_LOGE(TAG, "Sin memoria para la cola de finalización WPS");
+        return;
     }
     esp_wifi_get_mac(WIFI_IF_STA, s_our_mac);
+
+    /* TASK PROPIO, no el de escaneo.
+     *
+     * La sesión WPS asocia, cambia de canal y espera el M2 — operaciones
+     * largas y exclusivas sobre la radio. Ejecutarlas dentro del task de
+     * escaneo (que es quien llama a este servicio) dejaba la pila de red
+     * inconsistente: el esp_wifi_connect() del enrollee peleaba con el
+     * esp_wifi_scan_start() en vuelo y lwIP acababa en
+     * "Connection already in progress", tirando la conexión y con ella el
+     * canal de control UDP. Verificado en hardware: el ACK llegaba, pasaban
+     * 30 s en silencio y el sensor caía a los 30,9 s.
+     *
+     * Con un task dedicado la sesión tiene la radio para ella y el escáner se
+     * aparta (consulta wps_enrollee_busy() antes de barrer). */
+    if (xTaskCreate(tarea_wps, "wps_enrollee", 6144, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Sin memoria para el task WPS");
+        return;
+    }
     ESP_LOGW(TAG, "Enrollee WPS ACTIVO (opt-in Red Team). MAC %02X:%02X:%02X:%02X:%02X:%02X",
              s_our_mac[0], s_our_mac[1], s_our_mac[2],
              s_our_mac[3], s_our_mac[4], s_our_mac[5]);
+}
+
+void wps_enrollee_service(void)
+{
+    /* Ya no hace nada: la cola la vacía tarea_wps.
+     *
+     * Se mantiene la función para no tocar el bucle de escaneo, pero llamarla
+     * es inofensivo. La sesión NO puede correr aquí: ese task también hace
+     * esp_wifi_scan_start() y las dos operaciones se pisan (ver el comentario
+     * de wps_enrollee_init). */
 }
 
 bool wps_enrollee_request(const wps_capture_req_t *req)
@@ -972,24 +1049,6 @@ bool wps_enrollee_request(const wps_capture_req_t *req)
     }
     s_busy = true;
     return true;
-}
-
-void wps_enrollee_service(void)
-{
-    if (s_req_queue == NULL) {
-        return;
-    }
-    wps_capture_req_t req;
-    if (xQueueReceive(s_req_queue, &req, 0) == pdTRUE) {
-        s_busy = true;
-        ejecutar_sesion(&req);
-    }
-
-    char pin[9];
-    if (s_fin_queue != NULL && xQueueReceive(s_fin_queue, pin, 0) == pdTRUE) {
-        s_busy = true;
-        ejecutar_finalizacion(pin);
-    }
 }
 
 bool wps_enrollee_finish(const char *pin)
@@ -1021,6 +1080,11 @@ const wps_capture_res_t *wps_enrollee_result(void)
 void wps_enrollee_result_consume(void)
 {
     s_result.valid = false;
+}
+
+bool wps_enrollee_busy(void)
+{
+    return s_busy;
 }
 
 /*
@@ -1240,14 +1304,9 @@ void wps_enrollee_rx_tap(const uint8_t *frame, uint16_t len, uint8_t channel)
 #else /* !CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE: stubs inertes */
 
 void wps_enrollee_init(void) {}
-bool wps_enrollee_request(const wps_capture_req_t *req) { (void)req; return false; }
 void wps_enrollee_service(void) {}
+bool wps_enrollee_request(const wps_capture_req_t *req) { (void)req; return false; }
 bool wps_enrollee_finish(const char *pin) { (void)pin; return false; }
-const wps_capture_res_t *wps_enrollee_result(void) { return NULL; }
-void wps_enrollee_result_consume(void) {}
-void wps_enrollee_rx_tap(const uint8_t *frame, uint16_t len, uint8_t channel)
-{
-    (void)frame; (void)len; (void)channel;
-}
+bool wps_enrollee_busy(void) { return false; }
 
 #endif /* CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE */

@@ -16,6 +16,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_ip_addr.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -109,7 +110,29 @@ esp_err_t wifi_mgr_init(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+
+#if CONFIG_WARDRIVE_STATIC_IP
+    /* IP ESTÁTICA: el sensor deja de bailar entre direcciones en cada reinicio.
+     * Sin esto, cualquier comando en dos pasos (localizar y luego actuar) puede
+     * fallar porque la IP cambió entre medias. */
+    if (sta_netif != NULL) {
+        esp_netif_dhcpc_stop(sta_netif);
+        esp_netif_ip_info_t ip_info = {0};
+        ip_info.ip.addr = esp_ip4addr_aton(CONFIG_WARDRIVE_STATIC_IP_ADDR);
+        ip_info.netmask.addr = esp_ip4addr_aton(CONFIG_WARDRIVE_STATIC_NETMASK);
+        ip_info.gw.addr = esp_ip4addr_aton(CONFIG_WARDRIVE_STATIC_GATEWAY);
+        esp_err_t err_ip = esp_netif_set_ip_info(sta_netif, &ip_info);
+        if (err_ip == ESP_OK) {
+            ESP_LOGW(TAG, "IP FIJA: %s/%s gw %s",
+                     CONFIG_WARDRIVE_STATIC_IP_ADDR,
+                     CONFIG_WARDRIVE_STATIC_NETMASK,
+                     CONFIG_WARDRIVE_STATIC_GATEWAY);
+        } else {
+            ESP_LOGE(TAG, "No se pudo fijar la IP (%s)", esp_err_to_name(err_ip));
+        }
+    }
+#endif
 
     wifi_init_config_t cfg_init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg_init), TAG, "Fallo en esp_wifi_init");
@@ -247,6 +270,25 @@ void wifi_mgr_resume_connect_after_scan(void)
         s_conectando = true;
         esp_wifi_connect();
     }
+}
+
+esp_err_t wifi_mgr_restore_sta_config(void)
+{
+    /* Reaplica SOLO la config (sin tocar el estado ni reconectar). Se usa
+     * cuando el enrollee WPS ha dejado la STA apuntando al AP objetivo con
+     * bssid_set=1 y clave vacía: sin esto, wifi_mgr intentaría conectar al AP
+     * equivocado y sin credenciales. */
+    wifi_config_t wifi_cfg = {0};
+    strlcpy((char *)wifi_cfg.sta.ssid, CONFIG_WARDRIVE_WIFI_SSID,
+            sizeof(wifi_cfg.sta.ssid));
+    strlcpy((char *)wifi_cfg.sta.password, CONFIG_WARDRIVE_WIFI_PASS,
+            sizeof(wifi_cfg.sta.password));
+    wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wifi_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_cfg.sta.pmf_cfg.capable = true;
+    wifi_cfg.sta.pmf_cfg.required = false;
+    return esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
 }
 
 /*

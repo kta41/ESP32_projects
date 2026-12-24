@@ -322,6 +322,20 @@ menu "Wardrive (sensor sigiloso)"
         help
             Conexiones simultáneas admitidas por el SoftAP señuelo.
 
+    config WARDRIVE_JSON_BUF_BYTES
+        int "Buffer estático para el JSONL (bytes)"
+        range 8192 49152
+        default 24576
+        help
+            El JSON de un escaneo se escribe en un buffer fijo en vez de
+            reservarlo con malloc cada ciclo. Con muchas redes (50+) el heap
+            del C5 se fragmenta y malloc fallaba con 37 KB libres porque no
+            habia un bloque CONTIGUO del tamano necesario: el push se quedaba
+            en "Sin memoria para serializar lote" para siempre.
+
+            Dimensionar segun MAX_APS: ~200 B por AP + ~1 KB fijo.
+            96 APs -> ~24 KB. Si se sube MAX_APS, subir esto tambien.
+
     config WARDRIVE_DEBUG_LEGACY_SCAN
         bool "DEBUG: conservar el bucle de escaneo ACTIVO del baseline"
         default n
@@ -339,5 +353,313 @@ menu "Wardrive (sensor sigiloso)"
             Necesario para validar el payload v1 en el Gate 2 (copiar la
             línea y pasarla por jq o validate.py). NO activar en
             producción: genera un log masivo.
+
+    config WARDRIVE_STATIC_IP
+        bool "Usar IP fija en vez de DHCP"
+        default n
+        help
+            El sensor pide siempre la misma IP al hotspot. Evita que un reinicio
+            le asigne una dirección nueva: esa es la causa de que el cliente no
+            lo encuentre y de que un comando en dos pasos (find + accion) falle
+            porque la IP cambio entre medias.
+
+    config WARDRIVE_STATIC_IP_ADDR
+        string "IP fija del sensor"
+        depends on WARDRIVE_STATIC_IP
+        default "10.232.161.50"
+
+    config WARDRIVE_STATIC_NETMASK
+        string "Mascara de red"
+        depends on WARDRIVE_STATIC_IP
+        default "255.255.255.0"
+
+    config WARDRIVE_STATIC_GATEWAY
+        string "Gateway (IP del hotspot)"
+        depends on WARDRIVE_STATIC_IP
+        default "10.232.161.217"
+        help
+            IP del telefono en el hotspot. Aparece en el log como "gateway="
+            la primera vez que el sensor conecta.
+
+    config WARDRIVE_LISTENER_PORT
+        int "Puerto del listener en el móvil"
+        range 1 65535
+        default 47471
+        help
+            Puerto TCP del listener Python (tools/listener.py) que corre
+            en el gateway (el móvil). [CONGELADO: 47471]
+
+    config WARDRIVE_SCAN_INTERVAL_MS
+        int "Ciclo de escaneo (ms entre inicios)"
+        range 5000 3600000
+        default 15000
+        help
+            Tiempo entre el INICIO de dos escaneos consecutivos.
+            [CONGELADO: 15000]
+
+    config WARDRIVE_MAX_APS
+        int "Tope de APs por escaneo"
+        range 1 128
+        default 128
+        help
+            Número máximo de registros de AP retenidos por escaneo.
+            [CONGELADO: 128]
+
+    config WARDRIVE_RING_SLOTS
+        int "Slots del ring buffer (escaneos crudos en RAM)"
+        range 1 32
+        default 8
+        help
+            Escaneos retenidos en RAM ante cortes de enlace (sin flash).
+            [CONGELADO: 8]
+
+    config WARDRIVE_TX_POWER
+        int "Potencia TX máxima (unidades de 0.25 dBm)"
+        range 8 84
+        default 40
+        help
+            40 = 10 dBm (mínimo práctico del ESP32-S3). Rango válido 8-84.
+            Se aplica justo después de esp_wifi_start() (ROADMAP §3.2).
+
+    config WARDRIVE_DWELL_PASSIVE_MS
+        int "Dwell pasivo por canal (ms)"
+        range 100 1500
+        default 300
+        help
+            Tiempo de escucha por canal en el barrido pasivo. Con más canales
+            (5 GHz) el escaneo crece en proporción: 22 canales × 300 ms ≈ 6.6 s.
+            Valores > 1500 ms pueden provocar la desconexión del STA.
+
+    # ------------------------------------------------------------------
+    # Banda 5 GHz (solo ESP32-C5 y posteriores con SOC_WIFI_SUPPORT_5G)
+    # ------------------------------------------------------------------
+    config WARDRIVE_COUNTRY_CODE
+        string "Código de país/región ISO (p.ej. ES, US, JP; vacío = 01 mundial)"
+        default "ES"
+        help
+            País regulatorio con el que el driver habilita los canales 5 GHz
+            permitidos (esp_wifi_set_country_code con 802.11d desactivado, es
+            decir, política MANUAL para que el hotspot móvil no la sobrescriba).
+
+            Por defecto "ES" (España, ETSI): 2.4 GHz 1-13 y 5 GHz 36-64 / 100-144.
+            VACÍO = se deja el país por defecto "01" (world safe mode), que
+            limita el 5 GHz a los canales 36-60. Configura tu país real antes de
+            auditar 5 GHz, respetando la normativa local (DFS, potencia, etc.).
+
+    config WARDRIVE_5GHZ
+        bool "Escaneo dual-band 2.4 + 5 GHz (band mode AUTO)"
+        depends on SOC_WIFI_SUPPORT_5G
+        default y
+        help
+            Activa WIFI_BAND_MODE_AUTO (el ESP32-C5 no puede 2.4 y 5 GHz a la
+            vez, pero sí conmutar de banda) y añade la banda de 5 GHz al barrido
+            pasivo mediante wifi_scan_config_t.channel_bitmap.
+
+            El sniffer promiscuo y el PCAP/Radiotap siguen funcionando en la
+            banda en la que esté sintonizada la radio en cada momento.
+
+    choice WARDRIVE_5G_CHANNEL_SET
+        prompt "Canales 5 GHz incluidos en el barrido"
+        depends on WARDRIVE_5GHZ
+        default WARDRIVE_5G_CH_ETSI
+        help
+            Subconjunto de canales 5 GHz que se añade al escaneo pasivo.
+
+            En la UE/ETSI (España incluida) solo 36-64 y 100-144 son canales
+            Wi-Fi de uso libre: los canales 149-165 son de banda estrecha
+            (25 mW, EN 300 440) y no se usan para Wi-Fi, así que el conjunto
+            ETSI los excluye. Los canales 52-64 y 100-144 son DFS: el C5 solo
+            hace detección pasiva de radar y alargan el ciclo de escaneo.
+
+        config WARDRIVE_5G_CH_UNII1_3
+            bool "UNII-1 + UNII-3 (36-48, 149-165) — sin DFS (EE. UU. / no ETSI)"
+
+        config WARDRIVE_5G_CH_ETSI
+            bool "UNII-1 + UNII-2 + UNII-2C (36-64, 100-144) — ETSI/EU, sin UNII-3"
+
+        config WARDRIVE_5G_CH_UNII1
+            bool "Solo UNII-1 (36-48) — barrido más rápido"
+
+        config WARDRIVE_5G_CH_ALL
+            bool "Todos (36-64, 100-144, 149-177) — incluye DFS"
+    endchoice
+
+    config WARDRIVE_WIFI_ALL_CHANNEL_SCAN
+        bool "Fallback: escaneo completo de canales al asociar"
+        default n
+        help
+            Activa .sta.scan_method=WIFI_ALL_CHANNEL_SCAN y
+            .sort_method=WIFI_CONNECT_AP_BY_SIGNAL. Activar SOLO si la
+            asociación al SSID oculto falla con los valores por defecto
+            (ROADMAP §3.2).
+
+    config WARDRIVE_PCAP_ENABLE
+        bool "Captura selectiva PCAP + Radiotap (MGMT + Handshakes EAPOL)"
+        default y
+        help
+            Almacena en RAM las tramas 802.11 de gestión (Beacon deduplicado
+            por ciclo, Probe Req/Resp, Assoc/Auth, Deauth/Disassoc) y las
+            tramas de datos EAPOL (4-way handshake WPA2/WPA3) con cabecera
+            Radiotap (DLT 127) y las envía por HTTP POST /pcap al móvil.
+
+    config WARDRIVE_PCAP_BUF_KB
+        int "Tamaño del buffer RAM para paquetes PCAP (KB)"
+        depends on WARDRIVE_PCAP_ENABLE
+        range 8 128
+        default 24
+        help
+            Capacidad estática en RAM reservada para encolar tramas PCAP
+            entre envíos HTTP al listener.
+
+    config WARDRIVE_PCAP_SNAPLEN
+        int "Longitud máxima de captura por trama PCAP (snaplen bytes)"
+        depends on WARDRIVE_PCAP_ENABLE
+        range 128 1600
+        default 512
+        help
+            Trunca tramas superiores a este tamaño (512 B cubre holgadamente
+            cualquier cabecera 802.11 + IEs de gestión y mensajes EAPOL M1-M4).
+
+    config WARDRIVE_BLE_FUSION
+        bool "Fusión BLE: escáner NimBLE pasivo simultáneo (BLE-Recon integrado)"
+        depends on BT_ENABLED && BT_NIMBLE_ENABLED
+        default y
+        help
+            Arranca un escaneo BLE continuo 100 % pasivo (nunca emite SCAN_REQ)
+            coexistente con el escaneo WiFi (requiere CONFIG_SW_COEXIST_ENABLE,
+            que se activa automáticamente con BT+WiFi). Cada ciclo de escaneo
+            añade al payload JSONL un bloque "ble" con dispositivos únicos,
+            clasificación iBeacon/Eddystone/FindMy/otros y la tabla de los
+            dispositivos más fuertes. Desactívalo si necesitas el RAM/heap
+            máximo para el buffer PCAP.
+
+    config WARDRIVE_MAX_BLE_DEVICES
+        int "Dispositivos BLE por ciclo en el payload JSONL"
+        depends on WARDRIVE_BLE_FUSION
+        range 8 64
+        default 24
+        help
+            Tamaño de la tabla de dispositivos BLE (los más fuertes por RSSI)
+            embebida en cada payload JSONL. El conteo de dispositivos únicos
+            del ciclo es independiente de este tope (caché de 96 direcciones).
+
+    config WARDRIVE_DEAUTH_ENABLE
+        bool "Red Team: envío CONTROLADO de tramas Deauth (opt-in, default NO)"
+        default n
+        help
+            ⚠️ SOLO para evaluaciones autorizadas (ROE firmadas). Activa el
+            módulo deauth_tx: canal de control UDP :47472 (token requerido)
+            para ordenar ráfagas de deautenticación dirigidas desde el CLI
+            (warwifi --deauth). Con esta opción en 'n' el sensor compila
+            100 % receive-only (stubs inertes). El sensor que envía deauths
+            es DETECTABLE por WIPS: úsalo solo donde esté autorizado.
+
+    config WARDRIVE_DEAUTH_TOKEN
+        string "Token compartido del canal de control deauth"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        default ""
+        help
+            Token secreto compartido con el CLI (warwifi --deauth --token).
+            VACÍO = canal de control inactivo aunque el módulo esté compilado.
+            Configúralo por menuconfig: queda solo en sdkconfig (ignorado).
+
+    config WARDRIVE_DEAUTH_MAX_BURST
+        int "Tramas máximo por ráfaga deauth"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 1 64
+        default 16
+        help
+            Límite duro de tramas por petición (el CLI puede pedir menos).
+
+    config WARDRIVE_DEAUTH_MIN_PERIOD_S
+        int "Período mínimo entre ráfagas (s)"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 1 3600
+        default 10
+        help
+            Rate-limit entre ráfagas: protege contra abusos del canal.
+
+    config WARDRIVE_DEAUTH_MAX_TOTAL
+        int "Cuota total de tramas deauth por arranque"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 1 65535
+        default 256
+        help
+            Cuota dura por sesión del sensor: al agotarse, rechaza todo hasta
+            reiniciar (trazabilidad y contención del impacto).
+
+    config WARDRIVE_DEAUTH_LINGER_MS
+        int "Tiempo de escucha en el canal del objetivo tras la ráfaga (ms)"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 200 5000
+        default 1200
+        help
+            Tras enviar la ráfaga, el sensor PERMANECE en el canal del objetivo
+            este tiempo antes de volver al hotspot. Es imprescindible para
+            capturar el 4-way handshake: el cliente víctima tarda entre 10 y
+            800 ms en reasociarse, y si la radio cambia de canal antes, los
+            mensajes EAPOL M1/M2 se pierden.
+
+            Un valor más alto sube la probabilidad de handshake completo, pero
+            mantiene al sensor fuera del hotspot (sin uplink) más tiempo.
+
+    config WARDRIVE_DEAUTH_BURST_SPACING_MS
+        int "Espaciado entre tramas de la ráfaga (ms)"
+        depends on WARDRIVE_DEAUTH_ENABLE
+        range 20 500
+        default 100
+        help
+            Intervalo entre deauths consecutivas. Con varias tramas muy
+            seguidas se fuerza al cliente a reintentar mientras seguimos en el
+            canal, aumentando la probabilidad de ver el handshake completo.
+
+    config WARDRIVE_WPS_ENROLLEE_ENABLE
+        bool "Red Team: enrollee WPS crudo para captura M1→M2 (opt-in, default NO)"
+        default n
+        help
+            ⚠️ EXPERIMENTAL y SOLO para evaluaciones autorizadas (ROE firmadas).
+
+            Convierte al sensor en el ENROLLEE de un intercambio WPS contra un
+            AP objetivo: envía Auth/Assoc crudas + EAPOL-Start → EAP-Response/
+            Identity → EAP-Response/Expanded(M1) y captura el M2 del AP
+            (Registrar Nonce, PKR y E-Hash1/2). El material exportado sirve
+            para pixiewps offline (--pke/--pkr/--e-hash1/--e-hash2/--authkey).
+
+            Salvaguardas: cola de 2 peticiones, sesión única (rechaza si ya
+            hay una en curso), timeouts duros y restauración del canal/estado
+            del hotspot al terminar. Con esta opción en 'n' no se compila nada
+            del módulo (stub inerte) y el sensor sigue 100 % receive-only.
+
+            NOTA: el ESP32 no inyecta Auth/Assoc con `esp_wifi_80211_tx` en
+            todos los targets/drivers; si el módulo no arranca la sesión revisa
+            el log (TAG WPS_ENR) — es la limitación conocida de esta técnica.
+
+    config WARDRIVE_WPS_ENROLLEE_TIMEOUT_S
+        int "Timeout por sesión WPS enrollee (s)"
+        depends on WARDRIVE_WPS_ENROLLEE_ENABLE
+        range 3 180
+        default 15
+        help
+            Tiempo máximo de una sesión completa (assoc + M2). Al agotarse, el
+            sensor deautentica, restaura el canal y marca time_out.
+
+    config WARDRIVE_DEBUG_LEGACY_SCAN
+        bool "DEBUG: conservar el bucle de escaneo ACTIVO del baseline"
+        default n
+        help
+            Reproduce el comportamiento del baseline (escaneo activo cada
+            N ms, solo log de resumen; el NVS de datos ya está eliminado).
+            Su único propósito es la comparación A/B del Gate 2. NO es el
+            modo de operación del sensor.
+
+    config WARDRIVE_DEBUG_DUMP_JSON
+        bool "DEBUG: volcar el JSONL completo de cada escaneo"
+        default n
+        help
+            Imprime por serial la línea JSON completa de cada escaneo.
+            Necesario para validar el payload v1 en el Gate 2 (copiar la
+            línea y pasarla por jq o validate.py). NO activar en
+            producción: genera un log masivo.
+
 
 endmenu

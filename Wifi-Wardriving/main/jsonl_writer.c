@@ -27,6 +27,7 @@ typedef struct {
     char *buf;
     size_t len;
     size_t cap;
+    bool overflow;   /* true si algo no cupo: el llamador debe tratarlo como fallo */
 } jbuf_t;
 
 static void jbuf_raw(jbuf_t *jb, const char *s, size_t n)
@@ -34,6 +35,8 @@ static void jbuf_raw(jbuf_t *jb, const char *s, size_t n)
     if (jb->buf != NULL && jb->len + n < jb->cap) {
         memcpy(jb->buf + jb->len, s, n);
         jb->buf[jb->len + n] = '\0';
+    } else if (jb->buf != NULL) {
+        jb->overflow = true;
     }
     jb->len += n;
 }
@@ -47,6 +50,9 @@ static void jbuf_printf(jbuf_t *jb, const char *fmt, ...)
     int n = vsnprintf(avail > 0 ? jb->buf + jb->len : NULL, avail, fmt, ap);
     va_end(ap);
     if (n > 0) {
+        if (avail > 0 && (size_t)n >= avail && jb->buf != NULL) {
+            jb->overflow = true;  /* truncado: no cabe */
+        }
         jb->len += (size_t)n;
     }
 }
@@ -429,6 +435,40 @@ char *build_scan_json_v1(const scan_result_t *res, const char *session_id)
     jb.len = 0;
     emit_scan_json_v1(&jb, res, session_id);
     return jb.buf;
+}
+
+/*
+ * Versión con BUFFER ESTÁTICO (sin malloc).
+ *
+ * Por qué: con muchas redes (50+) el JSON pesa ~15 KB y el heap del C5 queda
+ * fragmentado tras varios ciclos. `malloc` fallaba con 37 KB libres porque no
+ * había un bloque CONTIGUO de ese tamaño, y el push se quedaba en
+ * "Sin memoria para serializar lote" para siempre.
+ *
+ * Aquí se escribe en un buffer fijo del tamaño del peor caso. No hay malloc, no
+ * hay fragmentación y el coste es RAM estática (que en el C5 sobra: 47 KB libres
+ * frente a ~24 KB de buffer).
+ *
+ * El buffer es único y no reentrante: solo lo usa el task de escaneo dentro de
+ * pusher_flush_pending(), y el contenido se envía antes de volver a llamar.
+ */
+static char s_json_buf[CONFIG_WARDRIVE_JSON_BUF_BYTES];
+static jbuf_t s_jb = {.buf = s_json_buf, .len = 0, .cap = sizeof(s_json_buf)};
+
+const char *build_scan_json_v1_static(const scan_result_t *res,
+                                      const char *session_id, size_t *out_len)
+{
+    s_jb.len = 0;
+    s_jb.overflow = false;
+    emit_scan_json_v1(&s_jb, res, session_id);
+    if (s_jb.overflow || s_jb.len + 2 > s_jb.cap) {
+        return NULL; /* no cabe: el operador debe bajar MAX_APS */
+    }
+    s_jb.buf[s_jb.len] = '\0';
+    if (out_len != NULL) {
+        *out_len = s_jb.len;
+    }
+    return s_jb.buf;
 }
 
 /* -------- build_scan_json del baseline: SOLO para el modo A/B legacy ------ */

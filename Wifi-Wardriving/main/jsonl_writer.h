@@ -39,3 +39,17 @@ char *build_scan_json(const wifi_ap_record_t *records, uint16_t count, uint16_t 
  * @return cadena JSON en heap (liberar con free()) o NULL sin memoria.
  */
 char *build_scan_json_v1(const scan_result_t *res, const char *session_id);
+
+/**
+ * @brief Serializa un escaneo en un buffer ESTÁTICO reutilizable.
+ *
+ * Igual que build_scan_json_v1 pero sin malloc: escribe en un buffer fijo de
+ * CONFIG_WARDRIVE_JSON_BUF_BYTES que se reutiliza en cada llamada. Evita la
+ * fragmentación del heap del C5, que hacía fallar el push con 37 KB libres
+ * porque no había un bloque contiguo del tamaño del JSON.
+ *
+ * Devuelve NULL si no cabe (bajar MAX_APS o subir el buffer). El puntero solo
+ * es válido hasta la siguiente llamada, y el buffer es único: no reentrante.
+ */
+const char *build_scan_json_v1_static(const scan_result_t *res,
+                                      const char *session_id, size_t *out_len);

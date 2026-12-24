@@ -25,6 +25,10 @@
 #include "session.h"
 #include "wifi_mgr.h"
 
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+#include "wps_enrollee.h"
+#endif
+
 static const char *TAG = "PUSHER";
 
 #define MAX_BATCH_SCANS   1
@@ -58,52 +62,33 @@ static esp_err_t http_event_cb(esp_http_client_event_t *evt)
  */
 static char *build_batch_body(const scan_result_t **items, size_t count, size_t *out_len)
 {
-    if (count == 1) {
-        char *line = build_scan_json_v1(items[0], session_get_id());
-        if (line == NULL) {
-            return NULL;
-        }
-        size_t len = strlen(line);
-        line[len] = '\n';
-        line[len + 1] = '\0';
-        *out_len = len + 1;
-        return line;
-    }
-
-    char *lines[MAX_BATCH_SCANS] = {0};
-    size_t lens[MAX_BATCH_SCANS] = {0};
-    size_t total_len = 0;
-
-    for (size_t i = 0; i < count; i++) {
-        lines[i] = build_scan_json_v1(items[i], session_get_id());
-        if (lines[i] == NULL) {
-            for (size_t j = 0; j < i; j++) {
-                free(lines[j]);
-            }
-            return NULL;
-        }
-        lens[i] = strlen(lines[i]);
-        total_len += lens[i] + 1; /* + '\n' */
-    }
-
-    char *body = malloc(total_len + 1);
-    if (body == NULL) {
-        for (size_t i = 0; i < count; i++) {
-            free(lines[i]);
-        }
+    /* Buffer ESTÁTICO: sin malloc, para no fragmentar el heap del C5.
+     *
+     * Antes se reservaba memoria por escaneo y en cada ciclo. Con 50+ redes el
+     * heap quedaba fragmentado y malloc fallaba aunque hubiera 37 KB libres,
+     * dejando el push en "Sin memoria para serializar lote" permanentemente.
+     *
+     * La restricción es que solo cabe UN escaneo por cuerpo (MAX_BATCH_SCANS ya
+     * es 1), porque el buffer es único y no reentrante. Si algún día se quiere
+     * un lote mayor, habrá que concatenar con un segundo buffer o enviar de uno
+     * en uno. */
+    if (count != 1) {
+        ESP_LOGE(TAG, "Lote de %u no soportado con buffer estático",
+                 (unsigned)count);
         return NULL;
     }
 
-    size_t pos = 0;
-    for (size_t i = 0; i < count; i++) {
-        memcpy(body + pos, lines[i], lens[i]);
-        pos += lens[i];
-        body[pos++] = '\n';
-        free(lines[i]);
+    size_t len = 0;
+    const char *line = build_scan_json_v1_static(items[0], session_get_id(), &len);
+    if (line == NULL) {
+        ESP_LOGE(TAG, "JSONL no cabe en el buffer estático (%d B): baja "
+                 "CONFIG_WARDRIVE_MAX_APS o sube CONFIG_WARDRIVE_JSON_BUF_BYTES",
+                 CONFIG_WARDRIVE_JSON_BUF_BYTES);
+        return NULL;
     }
-    body[pos] = '\0';
-    *out_len = pos;
-    return body;
+    *out_len = len;
+    /* El buffer es estático: el llamador NO debe liberarlo. */
+    return (char *)line;
 }
 
 typedef enum {
@@ -142,6 +127,25 @@ static batch_outcome_t post_one_batch(const scan_result_t **items, size_t count,
     snprintf(hdr_last, sizeof(hdr_last), "%" PRIu32, items[count - 1]->scan_id);
 
     resp_acc_t resp = {0};
+
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+    /* NO enviar mientras el enrollee WPS tiene la radio.
+     *
+     * Durante una sesión WPS el sensor se asocia a otro AP y cambia de canal.
+     * Si en ese momento hay un POST en vuelo, el socket TCP queda colgado: el
+     * cliente HTTP espera HTTP_TIMEOUT_MS y falla con
+     * "transport_base: Poll timeout or error, errno=Connection already in
+     * progress". Peor aún, deja lwIP en un estado del que no vuelve y el
+     * sensor pierde el canal de control UDP.
+     *
+     * Devolver RETRYABLE aquí hace que el lote quede pendiente y se reenvíe en
+     * el siguiente ciclo, cuando la radio ya está libre. El push no se pierde:
+     * el ring buffer lo retiene. */
+    if (wps_enrollee_busy()) {
+        return BATCH_RETRYABLE_ERROR;
+    }
+#endif
+
     esp_http_client_config_t cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
@@ -152,11 +156,15 @@ static batch_outcome_t post_one_batch(const scan_result_t **items, size_t count,
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (client == NULL) {
-        free(body);
         return BATCH_RETRYABLE_ERROR;
     }
 
     esp_http_client_set_header(client, "Content-Type", "application/x-ndjson");
+    /* Connection: close — sin esto el servidor puede mantener el socket TCP
+     * abierto y el siguiente POST reutiliza uno en estado ambiguo, dando
+     * "transport_base: Poll timeout or error, errno=Connection already in
+     * progress". Un socket por petición es más lento pero determinista. */
+    esp_http_client_set_header(client, "Connection", "close");
     esp_http_client_set_header(client, "X-Session-Id", session_get_id());
     esp_http_client_set_header(client, "X-First-Scan-Id", hdr_first);
     esp_http_client_set_header(client, "X-Last-Scan-Id", hdr_last);
@@ -165,7 +173,6 @@ static batch_outcome_t post_one_batch(const scan_result_t **items, size_t count,
     esp_err_t err = esp_http_client_perform(client);
     int status = (err == ESP_OK) ? esp_http_client_get_status_code(client) : -1;
     esp_http_client_cleanup(client);
-    free(body);
 
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "POST %s falló: %s", url, esp_err_to_name(err));
@@ -353,6 +360,7 @@ bool pusher_flush_pcap(uint32_t scan_id, size_t *out_bytes_sent, uint32_t *out_p
     }
 
     esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
+    esp_http_client_set_header(client, "Connection", "close");
     esp_http_client_set_header(client, "X-Session-Id", session_get_id());
     esp_http_client_set_header(client, "X-Scan-Id", hdr_scan);
     esp_http_client_set_header(client, "X-Pcap-Count", hdr_pkts);

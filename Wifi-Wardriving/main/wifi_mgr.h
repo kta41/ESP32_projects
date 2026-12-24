@@ -40,6 +40,15 @@ void wifi_mgr_pause_connect_for_scan(void);
 void wifi_mgr_resume_connect_after_scan(void);
 
 /**
+ * @brief Reaplica la configuración STA del hotspot (SSID/clave del Kconfig).
+ *
+ * Necesario cuando otro módulo (el enrollee WPS) ha reescrito la config STA
+ * para apuntar a un AP objetivo. NO reconecta: solo deja la config correcta;
+ * la reconexión la sigue llevando wifi_mgr con su rate-limit.
+ */
+esp_err_t wifi_mgr_restore_sta_config(void);
+
+/**
  * @brief Fija la radio en un canal concreto y bloquea la reconexión al hotspot.
  *
  * Se usa antes de una ráfaga deauth: el sniffer solo captura el handshake si la

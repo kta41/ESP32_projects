@@ -244,7 +244,11 @@ static void tarea_escaneo(void *pv)
          *    BLOQUEA indefinidamente, colgando este task (y con él todos los
          *    servicios Red Team que se llaman al final del bucle).
          * En ambos casos seguimos latiendo y dando servicio a las colas. */
-        if (wifi_mgr_is_channel_locked() || twin_is_active()) {
+        if (wifi_mgr_is_channel_locked() || twin_is_active()
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+            || wps_enrollee_busy()
+#endif
+        ) {
             /* Durante el señuelo el escaneo NO puede correr, pero el sniffer
              * sigue capturando el 4-way handshake de los clientes que se
              * asocian al AP falso. Si no drenamos aquí, ese EAPOL se queda en

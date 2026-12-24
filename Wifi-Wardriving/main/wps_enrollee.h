@@ -113,3 +113,12 @@ void wps_enrollee_rx_tap(const uint8_t *frame, uint16_t len, uint8_t channel);
  * @return true si la petición se encoló (el resultado llega por wps_enrollee_result).
  */
 bool wps_enrollee_finish(const char *pin);
+
+/**
+ * @brief ¿Hay una sesión WPS en curso?
+ *
+ * El task de escaneo lo consulta para NO barrer mientras el enrollee está
+ * asociando y esperando el M2: el escaneo cambiaría de canal y abortaría la
+ * sesión (y con ella la captura del material).
+ */
+bool wps_enrollee_busy(void);
