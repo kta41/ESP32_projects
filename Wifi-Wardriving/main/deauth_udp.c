@@ -12,7 +12,9 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -134,6 +136,42 @@ static void udp_task(void *pv)
                     send_json(sock, &src, "{\"type\":\"error\",\"error\":\"rate_limited_or_full\"}");
                 }
             }
+        } else if (cmd != NULL && strcmp(cmd, "deauth_result") == 0) {
+            /* Resultado REAL de la última ráfaga: la ejecución es diferida
+             * (task de escaneo), así que el operador consulta aquí en vez de
+             * abrir el puerto serie, que reiniciaría el chip. */
+            deauth_result_t r;
+            if (!deauth_tx_last_result(&r)) {
+                send_json(sock, &src, "{\"type\":\"deauth_result\",\"valid\":false}");
+            } else {
+                char resp[256];
+                snprintf(resp, sizeof(resp),
+                         "{\"type\":\"deauth_result\",\"valid\":true,\"seq\":%u,"
+                         "\"frames\":%u,\"requested\":%u,\"err\":%d,"
+                         "\"bssid\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
+                         "\"channel\":%u,\"reason\":%u}",
+                         (unsigned)r.seq, (unsigned)r.frames,
+                         (unsigned)r.requested, (int)r.last_err,
+                         r.bssid[0], r.bssid[1], r.bssid[2],
+                         r.bssid[3], r.bssid[4], r.bssid[5],
+                         (unsigned)r.channel, (unsigned)r.reason);
+                send_json(sock, &src, resp);
+            }
+        } else if (cmd != NULL && strcmp(cmd, "deauth_probe") == 0) {
+            /* Sonda de tipos de trama: se ejecuta AQUÍ (la tarea UDP puede
+             * llamar a esp_wifi_80211_tx entre ciclos) y devuelve qué tipos
+             * acepta el driver. */
+            deauth_probe_t p;
+            deauth_tx_probe(&p);
+            char resp[256];
+            snprintf(resp, sizeof(resp),
+                     "{\"type\":\"deauth_probe\",\"accepted\":%u,"
+                     "\"deauth\":%d,\"assoc\":%d,\"auth\":%d,"
+                     "\"action\":%d,\"beacon\":%d,\"data\":%d}",
+                     (unsigned)p.accepted_mask,
+                     (int)p.errs[0], (int)p.errs[1], (int)p.errs[2],
+                     (int)p.errs[3], (int)p.errs[4], (int)p.errs[5]);
+            send_json(sock, &src, resp);
         } else if (cmd != NULL && strcmp(cmd, "wps") == 0) {
             /* Enrollee WPS: {cmd:"wps", bssid, ssid, channel}. */
             wps_capture_req_t req = {0};
@@ -183,7 +221,10 @@ static void udp_task(void *pv)
                  *   sta_mac(6) nonce_e(16) nonce_r(16) pke(192) pkr(192)
                  *   dh_priv(192) ehash1(32) ehash2(32) = 678 B en total. */
                 enum { HEX_BYTES = 6 + 16 + 16 + 192 + 192 + 192 + 32 + 32 };
-                char hex[HEX_BYTES * 2 + 1];
+                /* static: la tarea udp_task es única y este bloque no es
+                 * reentrante. En pila (1357 B) desbordaba los 4096 de la tarea
+                 * y corrompía el canary -> stack protection fault. */
+                static char hex[HEX_BYTES * 2 + 1];
                 static const char khex[] = "0123456789abcdef";
                 size_t h = 0;
 
@@ -233,7 +274,7 @@ static void udp_task(void *pv)
                 const size_t per = 1200;
                 size_t hexlen = h;
                 size_t nfrag = (hexlen + per - 1) / per;
-                char frame[1600];
+                static char frame[1600];
 
                 for (size_t f = 0; f < nfrag; f++) {
                     size_t off = f * per;
@@ -264,7 +305,16 @@ esp_err_t deauth_udp_start(void)
         return ESP_ERR_INVALID_STATE;
     }
     deauth_tx_init();
-    if (xTaskCreate(udp_task, "deauth_udp", 4096, NULL, 4, NULL) != pdPASS) {
+    /* 4096 B desbordaba (canary corrupto en socket()); medido en hardware con
+     * los buffers ya en static, el mayor bloque libre tras arrancar el sensor
+     * es ~7680 B, así que 8192 no cabe. 6144 deja margen real. */
+    ESP_LOGI(TAG, "heap antes de la tarea: libre=%u mayor_bloque=%u",
+             (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    if (xTaskCreate(udp_task, "deauth_udp", 6144, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "xTaskCreate deauth_udp(8192) falló: libre=%u mayor=%u",
+                 (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

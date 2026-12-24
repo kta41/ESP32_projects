@@ -53,6 +53,24 @@ typedef struct {
     uint32_t rejected; /**< Peticiones rechazadas por rate-limit/cuota en el ciclo. */
 } deauth_cycle_stats_t;
 
+/** Resultado de la ÚLTIMA ráfaga ejecutada (para el comando UDP "deauth_result").
+ *
+ * Necesario porque la ráfaga se ejecuta de forma diferida desde el task de
+ * escaneo: cuando el canal de control responde al comando "deauth" aún no se ha
+ * intentado ninguna transmisión. Sin esto, el operador no puede saber si el
+ * driver aceptó las tramas (enviadas == count) o las rechazó (enviadas == 0),
+ * y había que abrir el puerto serie para leerlo —lo que reinicia la placa y
+ * arruina la prueba—. */
+typedef struct {
+    uint32_t seq;      /**< Nº de ráfaga (monótono). 0 = sin resultados aún. */
+    uint32_t frames;   /**< Tramas que el driver aceptó (ESP_OK). */
+    uint32_t requested;/**< Tramas pedidas en la ráfaga. */
+    int32_t  last_err; /**< Último esp_err_t de esp_wifi_80211_tx (0 = OK). */
+    uint8_t  bssid[6];
+    uint8_t  channel;
+    uint16_t reason;
+} deauth_result_t;
+
 /** @brief Inicializa el subsistema (cola + contadores). Llamar desde app_main. */
 void deauth_tx_init(void);
 
@@ -72,3 +90,36 @@ void deauth_tx_service(deauth_cycle_stats_t *out);
 
 /** @brief ¿Queda cuota disponible (total por arranque no agotado)? */
 bool deauth_tx_quota_available(void);
+
+/**
+ * @brief Copia el resultado de la última ráfaga ejecutada.
+ *
+ * La ráfaga se ejecuta de forma diferida en el task de escaneo, así que el
+ * canal de control debe consultar esto UNOS SEGUNDOS después del comando
+ * "deauth" (cmd "deauth_result"). Devuelve false si aún no hay resultados.
+ */
+bool deauth_tx_last_result(deauth_result_t *out);
+
+/** @brief Sonda de tipos de trama: qué acepta realmente el driver.
+ *
+ * Rellena `accepted_mask` con un bit por tipo (ver DEAUTH_PROBE_*). Sirve para
+ * averiguar si el filtro del blob 802.11 es por TIPO de trama (entonces toda la
+ * gestión está vetada) o selectivo (y podría usarse una action frame). */
+#define DEAUTH_PROBE_DEAUTH   0
+#define DEAUTH_PROBE_ASSOCREQ 1
+#define DEAUTH_PROBE_AUTH     2
+#define DEAUTH_PROBE_ACTION   3
+#define DEAUTH_PROBE_BEACON   4
+#define DEAUTH_PROBE_DATA     5
+#define DEAUTH_PROBE_COUNT    6
+
+typedef struct {
+    uint32_t accepted_mask;  /**< Bit n = 1 si DEAUTH_PROBE_n fue aceptado. */
+    int32_t  errs[DEAUTH_PROBE_COUNT];
+} deauth_probe_t;
+
+/** @brief Ejecuta la sonda (bloqueante, ~50 ms). Llamar desde el task de escaneo. */
+void deauth_tx_probe(deauth_probe_t *out);
+
+/** @brief Copia el resultado de la última sonda. false si nunca se ejecutó. */
+bool deauth_tx_last_probe(deauth_probe_t *out);

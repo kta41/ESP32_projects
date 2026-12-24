@@ -203,19 +203,6 @@ void app_main(void)
     }
 #endif
 
-#if CONFIG_WARDRIVE_DEAUTH_ENABLE
-    /* Canal de control deauth (opt-in Red Team, token requerido). No fatal. */
-    if (deauth_udp_start() != ESP_OK) {
-        ESP_LOGW(TAG, "Canal de control deauth no iniciado (revisa WARDRIVE_DEAUTH_TOKEN)");
-    }
-#endif
-
-#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
-    /* Enrollee WPS crudo (opt-in Red Team, EXPERIMENTAL). No fatal: se ordena
-     * por el mismo canal UDP que el deauth (cmd "wps"). */
-    wps_enrollee_init();
-#endif
-
     /* Identidad de sesión (§3.4): session_id aleatorio por arranque. */
     session_init();
 
@@ -226,6 +213,23 @@ void app_main(void)
     ESP_ERROR_CHECK(scanner_start());
     ESP_LOGI(TAG, "Sensor operativo: escaneo pasivo cada %d ms + push a gateway:%d",
              CONFIG_WARDRIVE_SCAN_INTERVAL_MS, CONFIG_WARDRIVE_LISTENER_PORT);
+#endif
+
+    /* Los módulos Red Team se arrancan DESPUÉS del sensor: sus tareas compiten
+     * por el mismo heap del C5 (87 KiB) y, si van primero, el scanner no
+     * encuentra 8192 B contiguos y aborta con ESP_ERR_NO_MEM. El sensor tiene
+     * prioridad de disponibilidad; si el canal de control no cabe, se avisa y
+     * se sigue operando (la deauth es opt-in, el escaneo no). */
+#if CONFIG_WARDRIVE_DEAUTH_ENABLE
+    if (deauth_udp_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Canal de control deauth no iniciado (revisa WARDRIVE_DEAUTH_TOKEN)");
+    }
+#endif
+
+#if CONFIG_WARDRIVE_WPS_ENROLLEE_ENABLE
+    /* Enrollee WPS crudo (opt-in Red Team, EXPERIMENTAL). No fatal: se ordena
+     * por el mismo canal UDP que el deauth (cmd "wps"). */
+    wps_enrollee_init();
 #endif
 
     /* app_main queda como init + arranque de tasks: sin bucles aquí. */

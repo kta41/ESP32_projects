@@ -38,20 +38,24 @@ static scan_result_t s_result;
 
 #if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ
 /**
- * @brief Construye el bitmap de canales 5 GHz según el subconjunto elegido.
+ * @brief Construye el bitmap de canales 2.4 + 5 GHz.
  *
- * Sin bitmap (ambos campos a 0) el driver barre todos los canales permitidos por
- * el país regulatorio. Aquí fijamos 2.4 GHz (bit0 = bypass) para que el barrido
- * use exactamente el rango 1-13 y añadimos los canales 5 GHz seleccionados.
+ * IMPORTANTE (bug corregido): el mapeo oficial es `CHANNEL_TO_BIT_NUMBER()`, es
+ * decir bit N = canal N. `BIT(0)` NO activa ningún canal: en band mode AUTO el
+ * driver lo interpreta como conjunto vacío y avisa "skip all 2G channels in
+ * bandmode Auto when scanning", devolviendo 0 redes. Se marcan los 13 canales
+ * ETSI uno a uno (el 14 queda fuera: España es 1-13).
  */
 static wifi_scan_channel_bitmap_t construir_bitmap_canales(void)
 {
     wifi_scan_channel_bitmap_t mapa = {0};
 
-    /* 2.4 GHz: bit0 = 1 → "bypass all channels of 2.4GHz" (barrido completo). */
-    mapa.ghz_2_channels = BIT(0);
+    /* 2.4 GHz: bits 1-13 = canales 1-13 (rango ETSI/España). */
+    for (uint8_t ch = 1; ch <= 13; ch++) {
+        mapa.ghz_2_channels |= (uint16_t)BIT(ch);
+    }
 
-    /* 5 GHz: bit0 = 0 → se barren solo los bits marcados. */
+    /* 5 GHz: solo los bits marcados (bit0 sigue a 0 = sin bypass). */
 #if CONFIG_WARDRIVE_5G_CH_UNII1
     static const uint8_t canales[] = {36, 40, 44, 48};
 #elif CONFIG_WARDRIVE_5G_CH_ETSI
@@ -114,17 +118,22 @@ static bool escanear_pasivo(scan_result_t *res)
     int64_t t_inicio = esp_timer_get_time();
     wifi_mgr_pause_connect_for_scan();
     esp_err_t err = esp_wifi_scan_start(&cfg, true); /* bloqueante (§3.3) */
-    wifi_mgr_resume_connect_after_scan();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Escaneo no iniciado (scan_start: %s)", esp_err_to_name(err));
+        wifi_mgr_resume_connect_after_scan();
         return false;
     }
     res->duration_ms = (uint32_t)((esp_timer_get_time() - t_inicio) / 1000);
     res->ts_us = esp_timer_get_time(); /* al completar el escaneo (§3.5) */
 
+    /* CRÍTICO: leer los resultados ANTES de reanudar la conexión.
+     * esp_wifi_connect() (dentro de resume_connect_after_scan) reinicia el
+     * estado del driver y descarta la lista de APs del escaneo; llamarlo antes
+     * de esp_wifi_scan_get_ap_num() devolvía siempre 0 redes. */
     uint16_t ap_num = 0;
     if (esp_wifi_scan_get_ap_num(&ap_num) != ESP_OK) {
         ESP_LOGE(TAG, "No se pudo obtener el número de APs detectados");
+        wifi_mgr_resume_connect_after_scan();
         return false;
     }
 
@@ -153,6 +162,10 @@ static bool escanear_pasivo(scan_result_t *res)
         }
         if (es_propio) {
             propios_filtrados++;
+            /* Diagnóstico de asociación: si el hotspot se ve en el barrido pero
+             * el STA no conecta, este log da canal/authmode/RSSI reales. */
+            ESP_LOGD(TAG, "Hotspot propio visto: ch=%u rssi=%d auth=%d bw=%d",
+                     rec.primary, rec.rssi, (int)rec.authmode, (int)rec.bandwidth);
             continue;
         }
         if (almacenados < CONFIG_WARDRIVE_MAX_APS) {
@@ -203,6 +216,9 @@ static bool escanear_pasivo(scan_result_t *res)
     deauth_tx_service(&res->deauth_tx);
 
     res->scan_id = session_next_scan_id();
+    /* Reanudar la conexión al hotspot SÓLO cuando los datos ya están copiados
+     * en res->records: ver el comentario de esp_wifi_scan_get_ap_num(). */
+    wifi_mgr_resume_connect_after_scan();
     return true;
 }
 

@@ -143,7 +143,13 @@ esp_err_t wifi_mgr_init(void)
     /* Escaneo activo de todos los canales al asociar para encontrar SSID oculto a la primera. */
     wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wifi_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    /* Umbral abierto a WPA/WPA2/WPA3: el filtro por authmode es lo que producía
+     * "Haven't to connect to a suitable AP now!" con hotspots WPA3 (por defecto
+     * en Android recientes). La seguridad real la da la clave, no este umbral. */
     wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    /* PMF capable (no required): necesario para SAE y aceptado por APs WPA2. */
+    wifi_cfg.sta.pmf_cfg.capable = true;
+    wifi_cfg.sta.pmf_cfg.required = false;
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG,
                         "No se pudo fijar WIFI_MODE_STA (único modo permitido)");
@@ -167,15 +173,20 @@ esp_err_t wifi_mgr_init(void)
 
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Fallo en esp_wifi_start");
 
-    /* Band mode tras esp_wifi_start() (API requirement del driver):
-     * AUTO = 2.4 + 5 GHz con conmutación de banda; el C5 no es dual-band
-     * simultáneo, pero sí puede barrer y asociarse en ambas. */
+    /* Band mode tras esp_wifi_start() (API requirement del driver).
+     *
+     * OJO: WIFI_BAND_MODE_AUTO (2.4 + 5 GHz) rompe la ASOCIACIÓN en el C5.
+     * Verificado en hardware: con AUTO el driver responde "Haven't to connect
+     * to a suitable AP now!" aunque el barrido SÍ ve el AP objetivo a -50 dBm
+     * en el canal 11 (authmode WPA2_PSK). Con 2G_ONLY asocia a la primera.
+     * Es una limitación del blob del C5, no del código de barrido: el escaneo
+     * funciona en AUTO, la conexión no. */
 #if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_WARDRIVE_5GHZ
-    esp_err_t err_banda = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    esp_err_t err_banda = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY);
     if (err_banda == ESP_OK) {
-        ESP_LOGI(TAG, "Band mode: 2.4 GHz + 5 GHz (AUTO)");
+        ESP_LOGW(TAG, "Band mode: 2.4 GHz ONLY (AUTO rompe la asociacion en C5)");
     } else {
-        ESP_LOGW(TAG, "Band mode AUTO no aplicado (%s): solo 2.4 GHz",
+        ESP_LOGW(TAG, "Band mode 2G_ONLY no aplicado (%s)",
                  esp_err_to_name(err_banda));
     }
 #endif
