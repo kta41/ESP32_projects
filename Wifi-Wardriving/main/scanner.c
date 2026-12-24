@@ -245,6 +245,28 @@ static void tarea_escaneo(void *pv)
          *    servicios Red Team que se llaman al final del bucle).
          * En ambos casos seguimos latiendo y dando servicio a las colas. */
         if (wifi_mgr_is_channel_locked() || twin_is_active()) {
+            /* Durante el señuelo el escaneo NO puede correr, pero el sniffer
+             * sigue capturando el 4-way handshake de los clientes que se
+             * asocian al AP falso. Si no drenamos aquí, ese EAPOL se queda en
+             * la RAM del chip y se pierde al reiniciar. Cada ~3 s empujamos el
+             * PCAP pendiente (y el JSONL si hay algo encolado). */
+            if (twin_is_active()) {
+                static TickType_t ultimo_drenaje = 0;
+                TickType_t ahora_t = xTaskGetTickCount();
+                /* Cada ~3 s: más frecuente saturaría la red, menos perdería
+                 * tramas si el reinicio llega antes del siguiente volcado. */
+                if ((ahora_t - ultimo_drenaje) >= pdMS_TO_TICKS(3000)) {
+                    ultimo_drenaje = ahora_t;
+                    push_report_t rep = pusher_flush_pending();
+                    pusher_flush_pcap(session_next_scan_id(),
+                                      &rep.pcap_bytes_sent, &rep.pcap_pkts_sent);
+                    if (rep.pcap_pkts_sent > 0) {
+                        ESP_LOGI(TAG, "Señuelo: %u tramas PCAP drenadas (%u B)",
+                                 (unsigned)rep.pcap_pkts_sent,
+                                 (unsigned)rep.pcap_bytes_sent);
+                    }
+                }
+            }
             twin_service();
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
