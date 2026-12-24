@@ -271,7 +271,7 @@ menu "Wardrive (sensor sigiloso)"
     config WARDRIVE_WPS_ENROLLEE_TIMEOUT_S
         int "Timeout por sesión WPS enrollee (s)"
         depends on WARDRIVE_WPS_ENROLLEE_ENABLE
-        range 3 60
+        range 3 180
         default 15
         help
             Tiempo máximo de una sesión completa (assoc + M2). Al agotarse, el

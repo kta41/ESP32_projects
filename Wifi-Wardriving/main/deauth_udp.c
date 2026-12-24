@@ -14,7 +14,9 @@
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -60,6 +62,13 @@ static void udp_task(void *pv)
         return;
     }
 
+    /* Aceptar datagramas BROADCAST: permite al cliente localizar el sensor con
+     * un solo paquete a 255.255.255.255 en vez de recorrer 253 IPs (30 s frente
+     * a <1 s). Sin esta opción lwIP descarta el broadcast aunque el socket esté
+     * en INADDR_ANY. */
+    int bc = 1;
+    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &bc, sizeof(bc));
+
     struct sockaddr_in bind_addr = {0};
     bind_addr.sin_family = AF_INET;
     bind_addr.sin_port = htons(CTRL_PORT);
@@ -72,6 +81,12 @@ static void udp_task(void *pv)
     }
     ESP_LOGW(TAG, "Control deauth ACTIVO en udp/%u (token requerido)", CTRL_PORT);
 
+    /* ANUNCIO PERIÓDICO: el sensor publica su IP al broadcast del hotspot, así
+     * el cliente lo localiza con UN paquete en vez de escanear 253 IPs (~30 s,
+     * y fallaba cada vez que el reinicio cambiaba la IP). El anuncio no lleva
+     * token: solo dice "existo y esta es mi IP", sin datos operativos. */
+    int64_t ultimo_anuncio = 0;
+
     char rxb[RX_BUF_LEN];
     while (true) {
         struct sockaddr_in src = {0};
@@ -79,9 +94,42 @@ static void udp_task(void *pv)
         int n = recvfrom(sock, rxb, sizeof(rxb) - 1, 0, (struct sockaddr *)&src, &slen);
         if (n <= 0) {
             vTaskDelay(pdMS_TO_TICKS(100));
+        } else {
+            rxb[n] = '\0';
+        }
+
+        /* Aprovechar cada vuelta del bucle (haya o no datagrama) para anunciar. */
+        {
+            int64_t ahora = esp_timer_get_time();
+            if (ahora - ultimo_anuncio > 5000000LL) {
+                ultimo_anuncio = ahora;
+                esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+                esp_netif_ip_info_t ipi = {0};
+                if (netif != NULL &&
+                    esp_netif_get_ip_info(netif, &ipi) == ESP_OK &&
+                    ipi.ip.addr != 0) {
+                    uint8_t mac[6] = {0};
+                    esp_wifi_get_mac(WIFI_IF_STA, mac);
+                    char adv[160];
+                    snprintf(adv, sizeof(adv),
+                             "{\"type\":\"sensor_announce\",\"ip\":\"" IPSTR "\","
+                             "\"port\":%u,\"session\":\"%s\","
+                             "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\"}",
+                             IP2STR(&ipi.ip), CTRL_PORT, session_get_id(),
+                             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+                    struct sockaddr_in bc_addr = {0};
+                    bc_addr.sin_family = AF_INET;
+                    bc_addr.sin_port = htons(CTRL_PORT);
+                    bc_addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+                    sendto(sock, adv, strlen(adv), 0,
+                           (struct sockaddr *)&bc_addr, sizeof(bc_addr));
+                }
+            }
+        }
+
+        if (n <= 0) {
             continue;
         }
-        rxb[n] = '\0';
 
         cJSON *root = cJSON_Parse(rxb);
         if (root == NULL) {
