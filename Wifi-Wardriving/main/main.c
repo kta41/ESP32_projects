@@ -25,6 +25,7 @@
 
 #include "ble_fusion.h"
 #include "deauth_udp.h"
+#include "evil_twin.h"
 #include "scanner.h"
 #include "session.h"
 #include "wifi_mgr.h"
@@ -230,6 +231,12 @@ void app_main(void)
     /* Enrollee WPS crudo (opt-in Red Team, EXPERIMENTAL). No fatal: se ordena
      * por el mismo canal UDP que el deauth (cmd "wps"). */
     wps_enrollee_init();
+#endif
+
+#if CONFIG_WARDRIVE_EVIL_TWIN_ENABLE
+    /* SoftAP senuelo (opt-in Red Team). Su cola la vacia el task de escaneo,
+     * igual que deauth/BTM/CSA. */
+    evil_twin_init();
 #endif
 
     /* app_main queda como init + arranque de tasks: sin bucles aquí. */

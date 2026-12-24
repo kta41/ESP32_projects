@@ -21,6 +21,7 @@
 
 #include "jsonl_writer.h"
 #include "deauth_tx.h"
+#include "evil_twin.h"
 #include "promisc.h"
 #include "pusher.h"
 #include "scan_store.h"
@@ -215,6 +216,8 @@ static bool escanear_pasivo(scan_result_t *res)
     ble_fusion_collect_and_reset(&res->ble);
     deauth_tx_service(&res->deauth_tx);
     btm_tx_service(); /* recomendaciones BTM (acción 802.11v, no deauth) */
+    csa_tx_service(); /* beacons CSA (802.11h): cambia la red de canal */
+    twin_service();   /* senuelo SoftAP: temporizador y reversion */
 
     res->scan_id = session_next_scan_id();
     /* Reanudar la conexión al hotspot SÓLO cuando los datos ya están copiados
@@ -234,9 +237,15 @@ static void tarea_escaneo(void *pv)
     TickType_t proximo_inicio = xTaskGetTickCount();
 
     for (;;) {
-        /* Si deauth está capturando un handshake, la radio NO debe barrer:
-         * un escaneo cambiaría de canal y abortaría la captura del EAPOL. */
-        if (wifi_mgr_is_channel_locked()) {
+        /* Rad Team activo: NO barrer. Dos casos distintos:
+         *  - deauth/BTM/CSA capturando: un escaneo cambiaría de canal y
+         *    abortaría la captura del EAPOL.
+         *  - señuelo SoftAP: la radio está en APSTA y esp_wifi_scan_start()
+         *    BLOQUEA indefinidamente, colgando este task (y con él todos los
+         *    servicios Red Team que se llaman al final del bucle).
+         * En ambos casos seguimos latiendo y dando servicio a las colas. */
+        if (wifi_mgr_is_channel_locked() || twin_is_active()) {
+            twin_service();
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }

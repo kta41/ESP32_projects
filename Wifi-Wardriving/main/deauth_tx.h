@@ -166,3 +166,44 @@ bool btm_tx_last_result(btm_result_t *out);
 
 /** @brief Ejecuta las peticiones BTM encoladas. Llamar desde el task de escaneo. */
 void btm_tx_service(void);
+
+/* ---------------- CSA: Channel Switch Announcement (802.11h) ----------------
+ *
+ * Segunda alternativa a la deauth, y probablemente la más eficaz en el C5.
+ *
+ * CSA no es una action frame: es un IE (elemento de información) dentro del
+ * BEACON. Y el beacon es uno de los tres tipos que el driver SÍ deja emitir
+ * (verificado con deauth_probe: "beacon":0). Además no requiere PMF, porque los
+ * beacons van en claro por diseño: no hay nada que firmar.
+ *
+ * El mensaje es simple: "esta red se muda al canal X". Un cliente que obedece se
+ * desasocia y reasocia en el nuevo canal, y ese tránsito es lo que el sniffer
+ * captura. Es el mismo mecanismo que usan las redes reales al detectar radar en
+ * canales DFS, así que los clientes lo tienen implementado y lo obedecen.
+ */
+typedef struct {
+    uint8_t bssid[6];    /**< BSSID del AP a suplantar (addr2/addr3). */
+    uint8_t ssid[33];    /**< SSID del AP (para que el beacon sea creíble). */
+    uint8_t ssid_len;
+    uint8_t channel;     /**< Canal ACTUAL del AP. */
+    uint8_t new_channel; /**< Canal al que "se muda" la red. */
+    uint8_t count;       /**< Beacons CSA a emitir (1-16). */
+} csa_request_t;
+
+/** Resultado de la última ráfaga CSA. */
+typedef struct {
+    uint32_t seq;
+    uint32_t frames;     /**< Beacons aceptados por el driver. */
+    uint32_t requested;
+    int32_t  last_err;
+    uint8_t  new_channel;
+} csa_result_t;
+
+/** @brief Encola una ráfaga de beacons CSA (ejecutada por el task de escaneo). */
+bool csa_tx_enqueue(const csa_request_t *req);
+
+/** @brief Copia el resultado de la última ráfaga CSA. */
+bool csa_tx_last_result(csa_result_t *out);
+
+/** @brief Ejecuta las peticiones CSA encoladas. Llamar desde el task de escaneo. */
+void csa_tx_service(void);

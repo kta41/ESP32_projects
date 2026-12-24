@@ -277,6 +277,51 @@ menu "Wardrive (sensor sigiloso)"
             Tiempo máximo de una sesión completa (assoc + M2). Al agotarse, el
             sensor deautentica, restaura el canal y marca time_out.
 
+    config WARDRIVE_EVIL_TWIN_ENABLE
+        bool "Red Team: SoftAP señuelo (evil twin) con SSID/BSSID de un AP"
+        default n
+        help
+            ⚠️ SOLO con autorización escrita sobre el AP objetivo.
+
+            Levanta un SoftAP con el SSID y el BSSID de un AP autorizado
+            (WIFI_MODE_APSTA). Un cliente que se asocie contra el señuelo hace
+            el 4-way handshake ENTERO contra nosotros, así que se captura
+            completo en el .pcap. Es la única vía de las tres que no depende de
+            inyección ni de PMF: el C5 es un AP legítimo, no un atacante.
+
+            La clave del señuelo es NUESTRA (WARDRIVE_TWIN_PSK), no la del
+            objetivo: el handshake se captura igual y la PSK real se obtiene
+            crackeando la captura offline.
+
+            La sesión se revierte SOLA al agotarse el timeout: al pasar a APSTA
+            el STA pierde el hotspot y con él el canal de control UDP.
+
+    config WARDRIVE_TWIN_PSK
+        string "Clave WPA2 del SoftAP señuelo (mín. 8 caracteres)"
+        depends on WARDRIVE_EVIL_TWIN_ENABLE
+        default "wardrive-twin"
+        help
+            Clave del AP señuelo. No es la del AP objetivo (esa es la que se
+            quiere recuperar). Mínimo 8 caracteres o WPA2 no arranca.
+
+    config WARDRIVE_TWIN_TIMEOUT_S
+        int "Duración máxima del señuelo (s)"
+        depends on WARDRIVE_EVIL_TWIN_ENABLE
+        range 10 300
+        default 60
+        help
+            Tope de la sesión. Al expirar se revierte a WIFI_MODE_STA y se
+            reconecta al hotspot. Sin esta reversión el sensor se queda sin IP
+            y sin canal de control.
+
+    config WARDRIVE_TWIN_MAX_CLIENTS
+        int "Clientes máximos en el señuelo"
+        depends on WARDRIVE_EVIL_TWIN_ENABLE
+        range 1 8
+        default 4
+        help
+            Conexiones simultáneas admitidas por el SoftAP señuelo.
+
     config WARDRIVE_DEBUG_LEGACY_SCAN
         bool "DEBUG: conservar el bucle de escaneo ACTIVO del baseline"
         default n
