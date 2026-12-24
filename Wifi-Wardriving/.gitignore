@@ -4,6 +4,7 @@ sdkconfig.old
 ROADMAP.md
 REDTEAM-AIRCRACK.md
 CURSO-PLAN.md
+COMANDOS.md
 wardrive_data/
 *.jsonl
 
