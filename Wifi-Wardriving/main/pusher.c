@@ -32,7 +32,8 @@
 static const char *TAG = "PUSHER";
 
 #define MAX_BATCH_SCANS   1
-#define HTTP_TIMEOUT_MS   8000
+#define HTTP_TIMEOUT_MS   20000
+#define HTTP_TX_BUF_SIZE  4096
 #define RESP_BUF_SIZE     256
 
 static const uint32_t s_retry_delays_ms[] = {1000, 4000, 8000};
@@ -150,6 +151,11 @@ static batch_outcome_t post_one_batch(const scan_result_t **items, size_t count,
         .url = url,
         .method = HTTP_METHOD_POST,
         .timeout_ms = HTTP_TIMEOUT_MS,
+        /* Buffer de TX grande: con el default (512 B) el body se troceaba en
+         * ~30 escrituras de 512 B, y si una sola expiraba el POST entero
+         * fallaba con ESP_ERR_HTTP_WRITE_DATA. Con 4 KB son ~4 escrituras.
+         * El PCAP (que ya funcionaba) usa buffer propio y bloques grandes. */
+        .buffer_size_tx = HTTP_TX_BUF_SIZE,
         .event_handler = http_event_cb,
         .user_data = &resp,
     };
@@ -160,11 +166,12 @@ static batch_outcome_t post_one_batch(const scan_result_t **items, size_t count,
     }
 
     esp_http_client_set_header(client, "Content-Type", "application/x-ndjson");
-    /* Connection: close — sin esto el servidor puede mantener el socket TCP
-     * abierto y el siguiente POST reutiliza uno en estado ambiguo, dando
-     * "transport_base: Poll timeout or error, errno=Connection already in
-     * progress". Un socket por petición es más lento pero determinista. */
-    esp_http_client_set_header(client, "Connection", "close");
+    /* OJO: NO enviar "Connection: close". Se probó para evitar el
+     * "transport_base: errno=Connection already in progress", pero provocaba
+     * que el cliente cerrase el socket ANTES de leer la respuesta, y el
+     * servidor (listener.py) reventaba con BrokenPipeError al escribirla,
+     * perdiendo la petición ya procesada. El error de transport_base se
+     * resolvió por otra vía (timeout y buffer); ver historial. */
     esp_http_client_set_header(client, "X-Session-Id", session_get_id());
     esp_http_client_set_header(client, "X-First-Scan-Id", hdr_first);
     esp_http_client_set_header(client, "X-Last-Scan-Id", hdr_last);
@@ -349,6 +356,7 @@ bool pusher_flush_pcap(uint32_t scan_id, size_t *out_bytes_sent, uint32_t *out_p
         .url = url,
         .method = HTTP_METHOD_POST,
         .timeout_ms = HTTP_TIMEOUT_MS,
+        .buffer_size_tx = HTTP_TX_BUF_SIZE,
         .event_handler = http_event_cb,
         .user_data = &resp,
     };
